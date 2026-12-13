@@ -12,6 +12,7 @@ import {
   subscribeTransactionsFromFirestore
 } from '../lib/firebase';
 import { dbStore } from '../services/dbStore';
+import { subscribeRealtimeUpdates } from '../services/realtimeBus';
 import { 
   AdminAlert, 
   subscribeAdminAlerts, 
@@ -92,12 +93,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
   // Crypto Deposits State
   const [cryptoDeposits, setCryptoDeposits] = useState<CryptoActivationDeposit[]>([]);
   const [loadingCrypto, setLoadingCrypto] = useState(false);
-  const [btcAddress, setBtcAddress] = useState('1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d');
-  const [usdtAddress, setUsdtAddress] = useState('0x400773d018e8ad3575458b5e8b11ff55078451c9');
+  const [btcAddress, setBtcAddress] = useState('');
+  const [usdtAddress, setUsdtAddress] = useState('');
+  const [loadingWallets, setLoadingWallets] = useState(true);
   const [updatingWallets, setUpdatingWallets] = useState(false);
   const [walletMsg, setWalletMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const fetchCryptoAddresses = async () => {
+    setLoadingWallets(true);
     try {
       const res = await api.getCryptoAddresses();
       if (res.addresses) {
@@ -106,6 +109,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
       }
     } catch (err) {
       console.error(err);
+      setWalletMsg({ type: 'error', text: 'Unable to load global treasury wallet addresses. Please refresh.' });
+    } finally {
+      setLoadingWallets(false);
     }
   };
 
@@ -114,20 +120,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
     // Subscribe to live Firestore updates
     const unsub = subscribeCryptoAddressesFromFirestore((addrs) => {
-      if (addrs.BTC) setBtcAddress(addrs.BTC);
-      if (addrs.USDT) setUsdtAddress(addrs.USDT);
+      dbStore.updateCryptoAddresses(addrs);
+      if (typeof addrs.BTC === 'string') setBtcAddress(addrs.BTC);
+      if (typeof addrs.USDT === 'string') setUsdtAddress(addrs.USDT);
+      setLoadingWallets(false);
     });
 
     const handleWindowUpdate = (e: any) => {
       if (e.detail) {
-        if (e.detail.BTC) setBtcAddress(e.detail.BTC);
-        if (e.detail.USDT) setUsdtAddress(e.detail.USDT);
+        if (typeof e.detail.BTC === 'string') setBtcAddress(e.detail.BTC);
+        if (typeof e.detail.USDT === 'string') setUsdtAddress(e.detail.USDT);
       }
     };
     window.addEventListener('crypto-addresses-updated', handleWindowUpdate);
 
+    const unsubBus = subscribeRealtimeUpdates((event) => {
+      if (event.type === 'CRYPTO_ADDRESSES_UPDATED' && event.data) {
+        if (typeof event.data.BTC === 'string') setBtcAddress(event.data.BTC);
+        if (typeof event.data.USDT === 'string') setUsdtAddress(event.data.USDT);
+      }
+    });
+
     return () => {
       unsub();
+      unsubBus();
       window.removeEventListener('crypto-addresses-updated', handleWindowUpdate);
     };
   }, []);
@@ -135,9 +151,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
   const handleUpdateWallets = async (e: React.FormEvent) => {
     e.preventDefault();
     setWalletMsg(null);
+    const cleanBtc = btcAddress.trim();
+    const cleanUsdt = usdtAddress.trim();
+    if (!cleanBtc || !cleanUsdt) {
+      setWalletMsg({ type: 'error', text: 'Both BTC and USDT treasury addresses are required.' });
+      return;
+    }
     setUpdatingWallets(true);
     try {
-      await api.updateCryptoAddresses({ BTC: btcAddress, USDT: usdtAddress });
+      const res = await api.updateCryptoAddresses({ BTC: cleanBtc, USDT: cleanUsdt });
+      if (res.addresses) {
+        setBtcAddress(res.addresses.BTC || cleanBtc);
+        setUsdtAddress(res.addresses.USDT || cleanUsdt);
+      }
       setWalletMsg({ type: 'success', text: 'Crypto deposit wallet addresses updated successfully globally!' });
     } catch (err: any) {
       setWalletMsg({ type: 'error', text: err.message || 'Failed to update wallet addresses.' });
@@ -1596,7 +1622,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
                   type="text"
                   value={btcAddress}
                   onChange={(e) => setBtcAddress(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 font-mono text-amber-400 outline-none focus:border-amber-500"
+                  placeholder={loadingWallets ? 'Loading current BTC address...' : 'Enter BTC treasury wallet address'}
+                  disabled={loadingWallets}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 font-mono text-amber-400 outline-none focus:border-amber-500 disabled:opacity-60"
                   required
                 />
               </div>
@@ -1607,7 +1635,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
                   type="text"
                   value={usdtAddress}
                   onChange={(e) => setUsdtAddress(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 font-mono text-amber-400 outline-none focus:border-amber-500"
+                  placeholder={loadingWallets ? 'Loading current USDT address...' : 'Enter USDT treasury wallet address'}
+                  disabled={loadingWallets}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 font-mono text-amber-400 outline-none focus:border-amber-500 disabled:opacity-60"
                   required
                 />
               </div>
@@ -1615,8 +1645,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
               <div className="md:col-span-2 flex justify-end">
                 <button
                   type="submit"
-                  disabled={updatingWallets}
-                  className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-xs transition-all shadow-lg shadow-amber-500/20"
+                  disabled={updatingWallets || loadingWallets}
+                  className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-xs transition-all shadow-lg shadow-amber-500/20 disabled:opacity-60"
                 >
                   {updatingWallets ? 'Saving Addresses...' : 'Save Deposit Wallet Addresses'}
                 </button>

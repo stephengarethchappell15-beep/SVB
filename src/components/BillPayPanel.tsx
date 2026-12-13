@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { User, BillPayment } from '../types';
 import { api } from '../services/api';
+import { dbStore } from '../services/dbStore';
+import { subscribeRealtimeUpdates } from '../services/realtimeBus';
 import { subscribeCryptoAddressesFromFirestore } from '../lib/firebase';
 import { 
   Receipt, 
@@ -51,33 +53,67 @@ export const BillPayPanel: React.FC<BillPayPanelProps> = ({ user, onRefreshUser,
   const [copiedAddress, setCopiedAddress] = useState(false);
 
   const [walletAddresses, setWalletAddresses] = useState<{ BTC: string; USDT: string }>({
-    BTC: '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d',
-    USDT: '0x400773d018e8ad3575458b5e8b11ff55078451c9'
+    BTC: '',
+    USDT: ''
   });
+  const [loadingAddresses, setLoadingAddresses] = useState(true);
 
   useEffect(() => {
+    let active = true;
+    setLoadingAddresses(true);
     api.getCryptoAddresses()
       .then(res => {
-        if (res.addresses) setWalletAddresses(res.addresses);
+        if (active && res.addresses) {
+          setWalletAddresses({
+            BTC: res.addresses.BTC || '',
+            USDT: res.addresses.USDT || ''
+          });
+        }
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoadingAddresses(false);
+      });
 
     const unsub = subscribeCryptoAddressesFromFirestore((addrs) => {
-      setWalletAddresses(prev => ({ ...prev, ...addrs }));
+      dbStore.updateCryptoAddresses(addrs);
+      setWalletAddresses(prev => ({
+        BTC: addrs.BTC || prev.BTC,
+        USDT: addrs.USDT || prev.USDT
+      }));
+      setLoadingAddresses(false);
     });
 
     const handleWindowUpdate = (e: any) => {
-      if (e.detail) setWalletAddresses(prev => ({ ...prev, ...e.detail }));
+      if (e.detail) {
+        setWalletAddresses(prev => ({
+          BTC: e.detail.BTC || prev.BTC,
+          USDT: e.detail.USDT || prev.USDT
+        }));
+      }
     };
     window.addEventListener('crypto-addresses-updated', handleWindowUpdate);
 
+    const unsubBus = subscribeRealtimeUpdates((event) => {
+      if (event.type === 'CRYPTO_ADDRESSES_UPDATED' && event.data) {
+        dbStore.updateCryptoAddresses(event.data);
+        setWalletAddresses(prev => ({
+          BTC: event.data.BTC || prev.BTC,
+          USDT: event.data.USDT || prev.USDT
+        }));
+      }
+    });
+
     return () => {
+      active = false;
       unsub();
+      unsubBus();
       window.removeEventListener('crypto-addresses-updated', handleWindowUpdate);
     };
   }, []);
 
   const copyAddress = (address: string) => {
+    if (!address) return;
     navigator.clipboard.writeText(address);
     setCopiedAddress(true);
     setTimeout(() => setCopiedAddress(false), 2000);
@@ -490,15 +526,16 @@ export const BillPayPanel: React.FC<BillPayPanelProps> = ({ user, onRefreshUser,
                     <span className="font-bold">SVB Treasury Wallet Address:</span>
                     <button
                       type="button"
-                      onClick={() => copyAddress(walletAddresses[cryptoMethod])}
-                      className="text-[#002b49] font-bold hover:underline flex items-center gap-1 cursor-pointer"
+                      onClick={() => walletAddresses[cryptoMethod] && copyAddress(walletAddresses[cryptoMethod])}
+                      disabled={!walletAddresses[cryptoMethod]}
+                      className="text-[#002b49] font-bold hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       {copiedAddress ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                       <span>{copiedAddress ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
                   <p className="font-mono text-xs font-bold text-slate-900 break-all tabular-nums">
-                    {walletAddresses[cryptoMethod]}
+                    {walletAddresses[cryptoMethod] || (loadingAddresses ? 'Loading official treasury address...' : 'Temporarily unavailable')}
                   </p>
                 </div>
 

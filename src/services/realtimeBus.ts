@@ -4,7 +4,8 @@ export type RealtimeEventType =
   | 'TRANSACTION_UPDATED'
   | 'USER_UPDATED'
   | 'NOTIFICATIONS_UPDATED'
-  | 'DEPOSIT_UPDATED';
+  | 'DEPOSIT_UPDATED'
+  | 'CRYPTO_ADDRESSES_UPDATED';
 
 export interface RealtimeEventPayload {
   type: RealtimeEventType;

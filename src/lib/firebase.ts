@@ -4,6 +4,7 @@ import {
   doc, 
   setDoc, 
   getDoc, 
+  getDocFromServer,
   getDocs, 
   collection, 
   query, 
@@ -270,26 +271,45 @@ export async function getVirtualCardsFromFirestore(userId: string): Promise<Virt
 /**
  * Sync Global Crypto Wallet Deposit Addresses to Firestore
  */
-export async function syncCryptoAddressesToFirestore(addresses: { BTC: string; USDT: string }): Promise<void> {
-  if (!addresses) return;
+export async function syncCryptoAddressesToFirestore(
+  addresses: { BTC?: string; USDT?: string },
+  options?: { throwOnError?: boolean }
+): Promise<boolean> {
+  if (!addresses) return false;
   try {
-    const payload = sanitizeForFirestore({
-      BTC: (addresses.BTC || '').trim(),
-      USDT: (addresses.USDT || '').trim(),
+    const updatePayload: Record<string, string> = {
       updatedAt: new Date().toISOString()
-    });
+    };
+    if (typeof addresses.BTC === 'string' && addresses.BTC.trim()) {
+      updatePayload.BTC = addresses.BTC.trim();
+    }
+    if (typeof addresses.USDT === 'string' && addresses.USDT.trim()) {
+      updatePayload.USDT = addresses.USDT.trim();
+    }
+    const payload = sanitizeForFirestore(updatePayload);
     await setDoc(doc(db, 'config', 'crypto_addresses'), payload, { merge: true });
+    return true;
   } catch (err) {
     console.warn('Firestore crypto addresses sync error:', err);
+    if (options?.throwOnError) {
+      throw err;
+    }
+    return false;
   }
 }
 
 /**
- * Get Global Crypto Wallet Deposit Addresses directly from Firestore
+ * Get Global Crypto Wallet Deposit Addresses directly from Firestore server (bypassing stale cache)
  */
 export async function getCryptoAddressesFromFirestore(): Promise<{ BTC: string; USDT: string } | null> {
+  const docRef = doc(db, 'config', 'crypto_addresses');
   try {
-    const snap = await getDoc(doc(db, 'config', 'crypto_addresses'));
+    let snap;
+    try {
+      snap = await getDocFromServer(docRef);
+    } catch (serverErr) {
+      snap = await getDoc(docRef);
+    }
     if (snap.exists()) {
       const data = snap.data();
       if (data && (data.BTC || data.USDT)) {
@@ -308,7 +328,10 @@ export async function getCryptoAddressesFromFirestore(): Promise<{ BTC: string; 
 /**
  * Subscribe to Live Global Crypto Wallet Deposit Addresses from Firestore
  */
-export function subscribeCryptoAddressesFromFirestore(callback: (addresses: { BTC: string; USDT: string }) => void): () => void {
+export function subscribeCryptoAddressesFromFirestore(
+  callback: (addresses: { BTC: string; USDT: string }) => void,
+  onError?: (err: unknown) => void
+): () => void {
   try {
     const unsub = onSnapshot(doc(db, 'config', 'crypto_addresses'), (snap) => {
       if (snap.exists()) {
@@ -322,10 +345,12 @@ export function subscribeCryptoAddressesFromFirestore(callback: (addresses: { BT
       }
     }, (err) => {
       console.warn('Firestore subscribeCryptoAddresses error:', err);
+      if (onError) onError(err);
     });
     return unsub;
   } catch (err) {
     console.warn('Firestore subscribeCryptoAddresses catch error:', err);
+    if (onError) onError(err);
     return () => {};
   }
 }

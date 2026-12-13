@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { User, BankAccount, VirtualCard, BillPayment, Transaction, TransactionStatus, AuditLog, UserNotification, DepositPayload, TransferPayload, WithdrawPayload, SupportTicket, SupportMessage, CryptoActivationDeposit, Tier3VerificationRequest, isStatusPending, isStatusApproved, isStatusRejected, isDepositTransaction } from '../types';
-import { syncUserToFirestore, getUserFromFirestore, getAllUsersFromFirestore, syncTransactionToFirestore, getTransactionsFromFirestore, syncSupportTicketToFirestore, syncVerificationToFirestore, getAllVerificationsFromFirestore, syncCryptoDepositToFirestore, getAllCryptoDepositsFromFirestore, syncNotificationToFirestore } from '../lib/firebase';
+import { syncUserToFirestore, getUserFromFirestore, getAllUsersFromFirestore, syncTransactionToFirestore, getTransactionsFromFirestore, syncSupportTicketToFirestore, syncVerificationToFirestore, getAllVerificationsFromFirestore, syncCryptoDepositToFirestore, getAllCryptoDepositsFromFirestore, syncNotificationToFirestore, syncCryptoAddressesToFirestore, getCryptoAddressesFromFirestore } from '../lib/firebase';
 import { defaultUserLaura, lauraMitchellPassword, lauraMitchellCard, lauraMitchellTransactions } from '../data/lauraMitchellData';
 import { defaultUserDiego, diegoDanielPassword, diegoDanielCard, diegoDanielTransactions } from '../data/diegoDanielData';
 
@@ -546,11 +546,18 @@ class DatabaseManager {
           }
         });
 
-        if (!parsed.cryptoWalletAddresses || parsed.cryptoWalletAddresses.BTC === '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d') {
+        if (!parsed.cryptoWalletAddresses) {
           parsed.cryptoWalletAddresses = {
             BTC: 'bc1qe4ln6nt3w0yqc6gvchqeut9d2r2raedm52ej5c',
             USDT: '0x9165eb44A9ca7B7CBC72777Bade7DB66b5880a45'
           };
+        } else {
+          if (parsed.cryptoWalletAddresses.BTC === '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d') {
+            parsed.cryptoWalletAddresses.BTC = 'bc1qe4ln6nt3w0yqc6gvchqeut9d2r2raedm52ej5c';
+          }
+          if (parsed.cryptoWalletAddresses.USDT === '0x400773d018e8ad3575458b5e8b11ff55078451c9') {
+            parsed.cryptoWalletAddresses.USDT = '0x9165eb44A9ca7B7CBC72777Bade7DB66b5880a45';
+          }
         }
 
         // Ensure every registered user has a unique 10-digit account number saved permanently
@@ -3507,21 +3514,58 @@ class DatabaseManager {
   }
 
   public getCryptoWalletAddresses(): { BTC: string; USDT: string } {
-    if (!this.db.cryptoWalletAddresses || this.db.cryptoWalletAddresses.BTC === '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d') {
+    let changed = false;
+    if (!this.db.cryptoWalletAddresses) {
       this.db.cryptoWalletAddresses = {
         BTC: 'bc1qe4ln6nt3w0yqc6gvchqeut9d2r2raedm52ej5c',
         USDT: '0x9165eb44A9ca7B7CBC72777Bade7DB66b5880a45'
       };
+      changed = true;
+    } else {
+      if (this.db.cryptoWalletAddresses.BTC === '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d') {
+        this.db.cryptoWalletAddresses.BTC = 'bc1qe4ln6nt3w0yqc6gvchqeut9d2r2raedm52ej5c';
+        changed = true;
+      }
+      if (this.db.cryptoWalletAddresses.USDT === '0x400773d018e8ad3575458b5e8b11ff55078451c9') {
+        this.db.cryptoWalletAddresses.USDT = '0x9165eb44A9ca7B7CBC72777Bade7DB66b5880a45';
+        changed = true;
+      }
+    }
+    if (changed) {
       this.saveDB(this.db);
     }
     return this.db.cryptoWalletAddresses;
   }
 
+  public async getCryptoWalletAddressesAsync(): Promise<{ BTC: string; USDT: string }> {
+    const localCurrent = this.getCryptoWalletAddresses();
+    try {
+      const fsAddrs = await getCryptoAddressesFromFirestore();
+      if (fsAddrs && (fsAddrs.BTC || fsAddrs.USDT)) {
+        const merged = {
+          BTC: (fsAddrs.BTC || localCurrent.BTC || '').trim(),
+          USDT: (fsAddrs.USDT || localCurrent.USDT || '').trim()
+        };
+        if (
+          merged.BTC !== localCurrent.BTC ||
+          merged.USDT !== localCurrent.USDT
+        ) {
+          this.db.cryptoWalletAddresses = merged;
+          this.saveDB(this.db);
+        }
+        return merged;
+      }
+    } catch (err) {
+      console.warn('getCryptoWalletAddressesAsync Firestore fallback:', err);
+    }
+    return localCurrent;
+  }
+
   public updateCryptoWalletAddresses(adminUser: User, addresses: { BTC?: string; USDT?: string }): { BTC: string; USDT: string } {
     if (adminUser.role !== 'admin') throw new Error('Unauthorized. Admin privileges required.');
-    const current = this.getCryptoWalletAddresses();
-    if (addresses.BTC) current.BTC = addresses.BTC.trim();
-    if (addresses.USDT) current.USDT = addresses.USDT.trim();
+    const current = { ...this.getCryptoWalletAddresses() };
+    if (addresses.BTC && addresses.BTC.trim()) current.BTC = addresses.BTC.trim();
+    if (addresses.USDT && addresses.USDT.trim()) current.USDT = addresses.USDT.trim();
     this.db.cryptoWalletAddresses = current;
 
     this.addAuditLog({
@@ -3535,7 +3579,18 @@ class DatabaseManager {
     });
 
     this.saveDB(this.db);
+    syncCryptoAddressesToFirestore(current).catch((e) => console.warn('Firestore sync error in updateCryptoWalletAddresses:', e));
     return current;
+  }
+
+  public async updateCryptoWalletAddressesAsync(adminUser: User, addresses: { BTC?: string; USDT?: string }): Promise<{ BTC: string; USDT: string }> {
+    const updated = this.updateCryptoWalletAddresses(adminUser, addresses);
+    try {
+      await syncCryptoAddressesToFirestore(updated);
+    } catch (e) {
+      console.warn('Firestore async sync error in updateCryptoWalletAddressesAsync:', e);
+    }
+    return updated;
   }
 
   public getCryptoActivationDeposits(): CryptoActivationDeposit[] {

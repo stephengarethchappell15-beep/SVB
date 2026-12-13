@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { User } from '../types';
 import { api } from '../services/api';
+import { dbStore } from '../services/dbStore';
+import { subscribeRealtimeUpdates } from '../services/realtimeBus';
 import { subscribeCryptoAddressesFromFirestore, subscribeVerificationsFromFirestore } from '../lib/firebase';
 import { ShieldCheck, Upload, FileText, CheckCircle2, Clock, AlertCircle, MapPin, Globe, Sparkles, DollarSign, X, Check, Copy, ArrowRight, Wallet } from 'lucide-react';
 import { compressImage } from '../lib/imageUtils';
@@ -82,19 +84,35 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
   const [copiedAddress, setCopiedAddress] = useState(false);
 
   const [walletAddresses, setWalletAddresses] = useState<{ BTC: string; USDT: string }>({
-    BTC: '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d',
-    USDT: '0x400773d018e8ad3575458b5e8b11ff55078451c9'
+    BTC: '',
+    USDT: ''
   });
+  const [loadingAddresses, setLoadingAddresses] = useState(true);
 
   useEffect(() => {
+    let active = true;
+    setLoadingAddresses(true);
     api.getCryptoAddresses()
       .then(res => {
-        if (res.addresses) setWalletAddresses(res.addresses);
+        if (active && res.addresses) {
+          setWalletAddresses({
+            BTC: res.addresses.BTC || '',
+            USDT: res.addresses.USDT || ''
+          });
+        }
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoadingAddresses(false);
+      });
 
     const unsub = subscribeCryptoAddressesFromFirestore((addrs) => {
-      setWalletAddresses(prev => ({ ...prev, ...addrs }));
+      dbStore.updateCryptoAddresses(addrs);
+      setWalletAddresses(prev => ({
+        BTC: addrs.BTC || prev.BTC,
+        USDT: addrs.USDT || prev.USDT
+      }));
+      setLoadingAddresses(false);
     });
 
     const unsubVerifs = subscribeVerificationsFromFirestore((allVerifs) => {
@@ -118,9 +136,24 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
     });
 
     const handleWindowUpdate = (e: any) => {
-      if (e.detail) setWalletAddresses(prev => ({ ...prev, ...e.detail }));
+      if (e.detail) {
+        setWalletAddresses(prev => ({
+          BTC: e.detail.BTC || prev.BTC,
+          USDT: e.detail.USDT || prev.USDT
+        }));
+      }
     };
     window.addEventListener('crypto-addresses-updated', handleWindowUpdate);
+
+    const unsubBus = subscribeRealtimeUpdates((event) => {
+      if (event.type === 'CRYPTO_ADDRESSES_UPDATED' && event.data) {
+        dbStore.updateCryptoAddresses(event.data);
+        setWalletAddresses(prev => ({
+          BTC: event.data.BTC || prev.BTC,
+          USDT: event.data.USDT || prev.USDT
+        }));
+      }
+    });
 
     const handleRealtime = (e: any) => {
       if (e.detail?.type === 'USER_UPDATED' && (e.detail?.userId === user.id || e.detail?.userEmail === user.email)) {
@@ -132,8 +165,10 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
     window.addEventListener('realtime-db-update', handleRealtime);
 
     return () => {
+      active = false;
       unsub();
       unsubVerifs();
+      unsubBus();
       window.removeEventListener('crypto-addresses-updated', handleWindowUpdate);
       window.removeEventListener('realtime-db-update', handleRealtime);
     };
@@ -149,6 +184,7 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
   }, [country]);
 
   const copyAddress = (addr: string) => {
+    if (!addr) return;
     navigator.clipboard.writeText(addr);
     setCopiedAddress(true);
     setTimeout(() => setCopiedAddress(false), 2000);
@@ -538,11 +574,11 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
                   <div>
                     <span className="text-slate-400 block mb-1">Treasury Address ({cryptoMethod}) — Click/Tap to Copy:</span>
                     <div
-                      onClick={() => copyAddress(walletAddresses[cryptoMethod] || walletAddresses['USDT'] || walletAddresses['BTC'])}
+                      onClick={() => walletAddresses[cryptoMethod] && copyAddress(walletAddresses[cryptoMethod])}
                       className="cursor-pointer hover:border-cyan-500/50 flex items-center gap-2 bg-slate-900 p-3 rounded-xl border border-slate-800 transition-all group"
                     >
                       <span className="font-mono text-cyan-400 font-semibold text-xs break-all flex-1 select-all">
-                        {walletAddresses[cryptoMethod] || walletAddresses['USDT'] || walletAddresses['BTC']}
+                        {walletAddresses[cryptoMethod] || (loadingAddresses ? 'Loading official treasury address...' : 'Temporarily unavailable')}
                       </span>
                       <div className="p-1.5 bg-slate-800 group-hover:bg-cyan-500 group-hover:text-slate-950 text-slate-200 rounded-lg shrink-0 flex items-center gap-1 text-[10px] font-bold transition-all">
                         {copiedAddress ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}

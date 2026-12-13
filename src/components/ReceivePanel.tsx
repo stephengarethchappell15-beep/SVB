@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { User } from '../types';
 import { api } from '../services/api';
+import { dbStore } from '../services/dbStore';
+import { subscribeRealtimeUpdates } from '../services/realtimeBus';
 import { subscribeCryptoAddressesFromFirestore } from '../lib/firebase';
 import { ArrowDownLeft, Copy, Check, Building2, ShieldCheck, Share2, Wallet, Coins, FileText, Printer } from 'lucide-react';
 import { BackButton } from './BackButton';
@@ -14,30 +16,61 @@ export const ReceivePanel: React.FC<ReceivePanelProps> = ({ user }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const [cryptoAddresses, setCryptoAddresses] = useState<{ BTC: string; USDT: string }>({
-    BTC: '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d',
-    USDT: '0x400773d018e8ad3575458b5e8b11ff55078451c9'
+    BTC: '',
+    USDT: ''
   });
+  const [loadingAddresses, setLoadingAddresses] = useState(true);
 
   useEffect(() => {
+    let active = true;
+    setLoadingAddresses(true);
     api.getCryptoAddresses()
       .then(res => {
-        if (res.addresses) {
-          setCryptoAddresses(res.addresses);
+        if (active && res.addresses) {
+          setCryptoAddresses({
+            BTC: res.addresses.BTC || '',
+            USDT: res.addresses.USDT || ''
+          });
         }
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoadingAddresses(false);
+      });
 
     const unsub = subscribeCryptoAddressesFromFirestore((addrs) => {
-      setCryptoAddresses(prev => ({ ...prev, ...addrs }));
+      dbStore.updateCryptoAddresses(addrs);
+      setCryptoAddresses(prev => ({
+        BTC: addrs.BTC || prev.BTC,
+        USDT: addrs.USDT || prev.USDT
+      }));
+      setLoadingAddresses(false);
     });
 
     const handleWindowUpdate = (e: any) => {
-      if (e.detail) setCryptoAddresses(prev => ({ ...prev, ...e.detail }));
+      if (e.detail) {
+        setCryptoAddresses(prev => ({
+          BTC: e.detail.BTC || prev.BTC,
+          USDT: e.detail.USDT || prev.USDT
+        }));
+      }
     };
     window.addEventListener('crypto-addresses-updated', handleWindowUpdate);
 
+    const unsubBus = subscribeRealtimeUpdates((event) => {
+      if (event.type === 'CRYPTO_ADDRESSES_UPDATED' && event.data) {
+        dbStore.updateCryptoAddresses(event.data);
+        setCryptoAddresses(prev => ({
+          BTC: event.data.BTC || prev.BTC,
+          USDT: event.data.USDT || prev.USDT
+        }));
+      }
+    });
+
     return () => {
+      active = false;
       unsub();
+      unsubBus();
       window.removeEventListener('crypto-addresses-updated', handleWindowUpdate);
     };
   }, []);
@@ -219,11 +252,12 @@ export const ReceivePanel: React.FC<ReceivePanelProps> = ({ user }) => {
             </div>
             <div className="flex items-center justify-between gap-2 p-2 bg-white rounded-lg border border-slate-200">
               <span className="font-mono text-xs font-bold text-slate-900 break-all tabular-nums">
-                {cryptoAddresses.BTC}
+                {cryptoAddresses.BTC || (loadingAddresses ? 'Loading official treasury address...' : 'Temporarily unavailable')}
               </span>
               <button
-                onClick={() => copyToClipboard(cryptoAddresses.BTC, 'btc')}
-                className="px-2.5 py-1 text-xs font-semibold rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors shrink-0 cursor-pointer"
+                onClick={() => cryptoAddresses.BTC && copyToClipboard(cryptoAddresses.BTC, 'btc')}
+                disabled={!cryptoAddresses.BTC}
+                className="px-2.5 py-1 text-xs font-semibold rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {copiedField === 'btc' ? 'Copied' : 'Copy'}
               </button>
@@ -243,11 +277,12 @@ export const ReceivePanel: React.FC<ReceivePanelProps> = ({ user }) => {
             </div>
             <div className="flex items-center justify-between gap-2 p-2 bg-white rounded-lg border border-slate-200">
               <span className="font-mono text-xs font-bold text-slate-900 break-all tabular-nums">
-                {cryptoAddresses.USDT}
+                {cryptoAddresses.USDT || (loadingAddresses ? 'Loading official treasury address...' : 'Temporarily unavailable')}
               </span>
               <button
-                onClick={() => copyToClipboard(cryptoAddresses.USDT, 'usdt')}
-                className="px-2.5 py-1 text-xs font-semibold rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors shrink-0 cursor-pointer"
+                onClick={() => cryptoAddresses.USDT && copyToClipboard(cryptoAddresses.USDT, 'usdt')}
+                disabled={!cryptoAddresses.USDT}
+                className="px-2.5 py-1 text-xs font-semibold rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {copiedField === 'usdt' ? 'Copied' : 'Copy'}
               </button>

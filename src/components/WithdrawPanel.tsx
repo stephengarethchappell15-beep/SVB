@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { User, Transaction } from '../types';
 import { api } from '../services/api';
+import { dbStore } from '../services/dbStore';
+import { subscribeRealtimeUpdates } from '../services/realtimeBus';
 import { subscribeCryptoAddressesFromFirestore } from '../lib/firebase';
 import { ArrowUpRight, Landmark, CreditCard, DollarSign, AlertCircle, CheckCircle2, ShieldCheck, Key, X, ShieldAlert, Clock, Copy, Check, FileText } from 'lucide-react';
 import { PaymentProofOptionsModal } from './PaymentProofOptionsModal';
@@ -39,33 +41,67 @@ export const WithdrawPanel: React.FC<WithdrawPanelProps> = ({ user, onSuccess, o
   const [copiedAddress, setCopiedAddress] = useState(false);
 
   const [walletAddresses, setWalletAddresses] = useState<{ BTC: string; USDT: string }>({
-    BTC: '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d',
-    USDT: '0x400773d018e8ad3575458b5e8b11ff55078451c9'
+    BTC: '',
+    USDT: ''
   });
+  const [loadingAddresses, setLoadingAddresses] = useState(true);
 
   React.useEffect(() => {
+    let active = true;
+    setLoadingAddresses(true);
     api.getCryptoAddresses()
       .then(res => {
-        if (res.addresses) setWalletAddresses(res.addresses);
+        if (active && res.addresses) {
+          setWalletAddresses({
+            BTC: res.addresses.BTC || '',
+            USDT: res.addresses.USDT || ''
+          });
+        }
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoadingAddresses(false);
+      });
 
     const unsub = subscribeCryptoAddressesFromFirestore((addrs) => {
-      setWalletAddresses(prev => ({ ...prev, ...addrs }));
+      dbStore.updateCryptoAddresses(addrs);
+      setWalletAddresses(prev => ({
+        BTC: addrs.BTC || prev.BTC,
+        USDT: addrs.USDT || prev.USDT
+      }));
+      setLoadingAddresses(false);
     });
 
     const handleWindowUpdate = (e: any) => {
-      if (e.detail) setWalletAddresses(prev => ({ ...prev, ...e.detail }));
+      if (e.detail) {
+        setWalletAddresses(prev => ({
+          BTC: e.detail.BTC || prev.BTC,
+          USDT: e.detail.USDT || prev.USDT
+        }));
+      }
     };
     window.addEventListener('crypto-addresses-updated', handleWindowUpdate);
 
+    const unsubBus = subscribeRealtimeUpdates((event) => {
+      if (event.type === 'CRYPTO_ADDRESSES_UPDATED' && event.data) {
+        dbStore.updateCryptoAddresses(event.data);
+        setWalletAddresses(prev => ({
+          BTC: event.data.BTC || prev.BTC,
+          USDT: event.data.USDT || prev.USDT
+        }));
+      }
+    });
+
     return () => {
+      active = false;
       unsub();
+      unsubBus();
       window.removeEventListener('crypto-addresses-updated', handleWindowUpdate);
     };
-  }, [showCryptoModal, showDepositPromptModal]);
+  }, []);
 
   const copyAddress = (address: string) => {
+    if (!address) return;
     navigator.clipboard.writeText(address);
     setCopiedAddress(true);
     setTimeout(() => setCopiedAddress(false), 2000);
@@ -519,11 +555,11 @@ export const WithdrawPanel: React.FC<WithdrawPanelProps> = ({ user, onSuccess, o
                 <div>
                   <span className="text-slate-500 block mb-1">Official Wallet Address ({cryptoMethod}):</span>
                   <div
-                    onClick={() => copyAddress(walletAddresses[cryptoMethod])}
+                    onClick={() => walletAddresses[cryptoMethod] && copyAddress(walletAddresses[cryptoMethod])}
                     className="cursor-pointer hover:border-slate-400 flex items-center gap-2 bg-white p-2.5 rounded-lg border border-slate-200 transition-all"
                   >
                     <span className="font-mono text-xs font-bold text-slate-900 break-all flex-1 tabular-nums">
-                      {walletAddresses[cryptoMethod]}
+                      {walletAddresses[cryptoMethod] || (loadingAddresses ? 'Loading official treasury address...' : 'Temporarily unavailable')}
                     </span>
                     <div className="p-1 text-slate-600 rounded flex items-center gap-1 text-[10px] font-bold">
                       {copiedAddress ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}

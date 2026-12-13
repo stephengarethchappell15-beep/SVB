@@ -265,11 +265,18 @@ function getInitialDB(): DBStructure {
         parsed.cryptoDeposits = parsed.cryptoDeposits || [];
         parsed.verifications = parsed.verifications || [];
         parsed.auditLogs = parsed.auditLogs || [];
-        if (!parsed.cryptoAddresses || parsed.cryptoAddresses.BTC === '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d') {
+        if (!parsed.cryptoAddresses) {
           parsed.cryptoAddresses = {
             BTC: 'bc1qe4ln6nt3w0yqc6gvchqeut9d2r2raedm52ej5c',
             USDT: '0x9165eb44A9ca7B7CBC72777Bade7DB66b5880a45'
           };
+        } else {
+          if (parsed.cryptoAddresses.BTC === '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d') {
+            parsed.cryptoAddresses.BTC = 'bc1qe4ln6nt3w0yqc6gvchqeut9d2r2raedm52ej5c';
+          }
+          if (parsed.cryptoAddresses.USDT === '0x400773d018e8ad3575458b5e8b11ff55078451c9') {
+            parsed.cryptoAddresses.USDT = '0x9165eb44A9ca7B7CBC72777Bade7DB66b5880a45';
+          }
         }
         return parsed;
       }
@@ -934,11 +941,24 @@ class LocalDBStore {
   // Crypto Addresses
   getCryptoAddresses() {
     this.refresh();
-    if (!this.db.cryptoAddresses || this.db.cryptoAddresses.BTC === '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d') {
+    let changed = false;
+    if (!this.db.cryptoAddresses) {
       this.db.cryptoAddresses = {
         BTC: 'bc1qe4ln6nt3w0yqc6gvchqeut9d2r2raedm52ej5c',
         USDT: '0x9165eb44A9ca7B7CBC72777Bade7DB66b5880a45'
       };
+      changed = true;
+    } else {
+      if (this.db.cryptoAddresses.BTC === '1Fy9Up78qVeawXCLnAqcnRJrvjiXLJF21d') {
+        this.db.cryptoAddresses.BTC = 'bc1qe4ln6nt3w0yqc6gvchqeut9d2r2raedm52ej5c';
+        changed = true;
+      }
+      if (this.db.cryptoAddresses.USDT === '0x400773d018e8ad3575458b5e8b11ff55078451c9') {
+        this.db.cryptoAddresses.USDT = '0x9165eb44A9ca7B7CBC72777Bade7DB66b5880a45';
+        changed = true;
+      }
+    }
+    if (changed) {
       this.persist();
     }
     return this.db.cryptoAddresses;
@@ -946,9 +966,9 @@ class LocalDBStore {
 
   updateCryptoAddresses(addresses: { BTC?: string; USDT?: string }) {
     this.refresh();
-    const current = this.getCryptoAddresses();
-    if (addresses.BTC) current.BTC = addresses.BTC;
-    if (addresses.USDT) current.USDT = addresses.USDT;
+    const current = { ...this.getCryptoAddresses() };
+    if (addresses.BTC && addresses.BTC.trim()) current.BTC = addresses.BTC.trim();
+    if (addresses.USDT && addresses.USDT.trim()) current.USDT = addresses.USDT.trim();
     this.db.cryptoAddresses = current;
     this.persist();
     return current;

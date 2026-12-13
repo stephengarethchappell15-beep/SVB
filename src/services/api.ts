@@ -777,7 +777,7 @@ export const api = {
       console.warn('Backend crypto activation call failed, using local fallback:', e);
     }
 
-    const walletAddresses = dbStore.getCryptoAddresses();
+    const { addresses: walletAddresses } = await this.getCryptoAddresses();
     const selectedAddress = walletAddresses[cryptoMethod] || walletAddresses.USDT || walletAddresses.BTC;
 
     const existingDep = dbStore.getCryptoDeposits().find(
@@ -2935,12 +2935,17 @@ export const api = {
   },
 
   async getCryptoAddresses(): Promise<{ addresses: { BTC: string; USDT: string } }> {
-    // 1. Check Firestore global single source of truth document first
+    // 1. Check Firestore global single source of truth document first (bypassing stale cache)
     try {
       const fsAddrs = await getCryptoAddressesFromFirestore();
       if (fsAddrs && (fsAddrs.BTC || fsAddrs.USDT)) {
-        const merged = dbStore.updateCryptoAddresses(fsAddrs);
-        return { addresses: merged };
+        const synced = dbStore.updateCryptoAddresses(fsAddrs);
+        return {
+          addresses: {
+            BTC: fsAddrs.BTC || synced.BTC,
+            USDT: fsAddrs.USDT || synced.USDT
+          }
+        };
       }
     } catch (e) {
       console.warn('Firestore get crypto addresses error:', e);
@@ -2949,50 +2954,88 @@ export const api = {
     // 2. Check backend API
     try {
       const backendRes = await requestApi<{ addresses: { BTC: string; USDT: string } }>('/crypto-addresses');
-      if (backendRes && backendRes.addresses) {
-        const merged = dbStore.updateCryptoAddresses(backendRes.addresses);
-        return { addresses: merged };
+      if (backendRes && backendRes.addresses && (backendRes.addresses.BTC || backendRes.addresses.USDT)) {
+        const synced = dbStore.updateCryptoAddresses(backendRes.addresses);
+        return {
+          addresses: {
+            BTC: backendRes.addresses.BTC || synced.BTC,
+            USDT: backendRes.addresses.USDT || synced.USDT
+          }
+        };
       }
     } catch (e) {
       console.warn('Backend get crypto addresses fallback:', e);
     }
 
-    // 3. Fallback to local dbStore
+    // 3. Fallback to local dbStore only if both remote global sources are temporarily unavailable
     return { addresses: dbStore.getCryptoAddresses() };
   },
 
   async updateCryptoAddresses(addresses: { BTC?: string; USDT?: string }): Promise<{ addresses: { BTC: string; USDT: string } }> {
     const cleanAddrs: { BTC?: string; USDT?: string } = {};
-    if (addresses.BTC) cleanAddrs.BTC = addresses.BTC.trim();
-    if (addresses.USDT) cleanAddrs.USDT = addresses.USDT.trim();
+    if (addresses.BTC && addresses.BTC.trim()) cleanAddrs.BTC = addresses.BTC.trim();
+    if (addresses.USDT && addresses.USDT.trim()) cleanAddrs.USDT = addresses.USDT.trim();
 
-    // 1. Update local dbStore
-    let resultAddresses: { BTC: string; USDT: string } = dbStore.updateCryptoAddresses(cleanAddrs);
+    if (!cleanAddrs.BTC && !cleanAddrs.USDT) {
+      throw new Error('At least one valid BTC or USDT treasury address is required.');
+    }
 
-    // 2. Sync to Firestore global config/crypto_addresses document for all users
+    // Fetch current global settings first so partial updates do not merge stale local values
+    let currentGlobal = dbStore.getCryptoAddresses();
     try {
-      await syncCryptoAddressesToFirestore(resultAddresses);
+      const existingFs = await getCryptoAddressesFromFirestore();
+      if (existingFs) {
+        currentGlobal = {
+          BTC: existingFs.BTC || currentGlobal.BTC,
+          USDT: existingFs.USDT || currentGlobal.USDT
+        };
+      }
+    } catch (_) {}
+
+    let resultAddresses: { BTC: string; USDT: string } = {
+      BTC: cleanAddrs.BTC || currentGlobal.BTC,
+      USDT: cleanAddrs.USDT || currentGlobal.USDT
+    };
+
+    let firestoreSaved = false;
+    let backendSaved = false;
+
+    // 1. Sync to Firestore global config/crypto_addresses document for all users
+    try {
+      firestoreSaved = await syncCryptoAddressesToFirestore(resultAddresses);
     } catch (fsErr) {
       console.warn('Firestore sync crypto addresses error:', fsErr);
     }
 
-    // 3. Update backend API
+    // 2. Update backend API
     try {
       const backendRes = await requestApi<{ addresses: { BTC: string; USDT: string } }>('/admin/crypto-addresses', {
         method: 'PATCH',
-        body: JSON.stringify(cleanAddrs)
+        body: JSON.stringify(resultAddresses)
       });
       if (backendRes && backendRes.addresses) {
-        resultAddresses = dbStore.updateCryptoAddresses(backendRes.addresses);
+        resultAddresses = {
+          BTC: backendRes.addresses.BTC || resultAddresses.BTC,
+          USDT: backendRes.addresses.USDT || resultAddresses.USDT
+        };
+        backendSaved = true;
       }
     } catch (e) {
       console.warn('Backend update crypto addresses fallback:', e);
     }
 
-    // 4. Dispatch local window custom event for immediate instant UI update across current tab/components
+    if (!firestoreSaved && !backendSaved) {
+      throw new Error('Unable to save global treasury addresses. Please check your connection and try again.');
+    }
+
+    // 3. Update local cache with confirmed global values
+    dbStore.updateCryptoAddresses(resultAddresses);
+
+    // 4. Broadcast silently across same-tab and multi-tab listeners
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('crypto-addresses-updated', { detail: resultAddresses }));
     }
+    broadcastRealtimeUpdate('CRYPTO_ADDRESSES_UPDATED', resultAddresses);
 
     return { addresses: resultAddresses };
   },

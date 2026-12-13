@@ -668,8 +668,13 @@ app.get('/api/admin/transactions/:id', async (req, res) => {
 });
 
 // User & Admin: Get Crypto Wallet Deposit Addresses
-app.get('/api/crypto-addresses', (req, res) => {
-  res.json({ addresses: dbManager.getCryptoWalletAddresses() });
+app.get('/api/crypto-addresses', async (req, res) => {
+  try {
+    const addresses = await dbManager.getCryptoWalletAddressesAsync();
+    res.json({ addresses });
+  } catch (err) {
+    res.json({ addresses: dbManager.getCryptoWalletAddresses() });
+  }
 });
 
 // Admin: Update Crypto Wallet Deposit Addresses
@@ -679,7 +684,7 @@ app.patch('/api/admin/crypto-addresses', async (req, res) => {
     return res.status(403).json({ error: 'Access denied. Administrator privilege required.' });
   }
   try {
-    const addresses = dbManager.updateCryptoWalletAddresses(user, req.body);
+    const addresses = await dbManager.updateCryptoWalletAddressesAsync(user, req.body);
     res.json({ addresses });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to update addresses.' });
@@ -697,6 +702,7 @@ app.post('/api/user/crypto-activation-deposit', async (req, res) => {
       return res.status(400).json({ error: 'Payment method must be BTC or USDT.' });
     }
 
+    await dbManager.getCryptoWalletAddressesAsync();
     const deposit = dbManager.createCryptoActivationDeposit(user, cryptoMethod, txHash, proofNote, proofImage);
     res.status(201).json({ deposit, user: dbManager.findUserById(user.id) });
   } catch (err: any) {
