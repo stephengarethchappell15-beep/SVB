@@ -28,8 +28,7 @@ import {
   ShieldAlert 
 } from 'lucide-react';
 import { PaymentProofOptionsModal } from './PaymentProofOptionsModal';
-import { triggerOpenSVBLiveChat } from './SupportChatWidget';
-import { openLiveAgentEmail } from '../utils/supportEmail';
+import { openLiveAgentEmail, openTawkLiveChat } from '../utils/supportEmail';
 import { BackButton } from './BackButton';
 
 interface SendPanelProps {
@@ -308,7 +307,7 @@ export const SendPanel: React.FC<SendPanelProps> = ({ user, onSuccess, onNavigat
       setDepositSuccessMsg(`Connecting to SVB Live Chat...`);
       
       setTimeout(() => {
-        triggerOpenSVBLiveChat();
+        openTawkLiveChat();
         setDepositSuccessMsg(null);
       }, 500);
     } catch (err: any) {

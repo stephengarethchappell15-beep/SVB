@@ -104,7 +104,7 @@ export const PaymentProofOptionsModal: React.FC<PaymentProofOptionsModalProps> =
             </div>
           </div>
 
-          {/* Option 2: Submit to SVB Live */}
+          {/* Option 2: Submit via Live Chat */}
           <div
             onClick={() => !submitting && onSelectSVBLive()}
             className="group relative bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/50 rounded-2xl p-4 sm:p-5 transition-all cursor-pointer shadow-lg hover:shadow-cyan-500/10"
@@ -117,14 +117,14 @@ export const PaymentProofOptionsModal: React.FC<PaymentProofOptionsModalProps> =
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <h4 className="text-sm font-bold text-white group-hover:text-cyan-400 transition-colors">
-                      2. Submit to SVB Live
+                      2. Submit via Live Chat
                     </h4>
                     <span className="bg-cyan-500/20 text-cyan-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-cyan-500/30">
-                      Website Live Chat
+                      Live Chat Support
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 leading-relaxed">
-                    Submit your proof directly through the website's built-in SVB Live Chat to initiate direct support desk communication.
+                    Open our official live customer support chat to submit your payment proof directly to an online support representative.
                   </p>
                 </div>
               </div>

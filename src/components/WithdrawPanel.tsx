@@ -6,8 +6,7 @@ import { subscribeRealtimeUpdates } from '../services/realtimeBus';
 import { subscribeCryptoAddressesFromFirestore } from '../lib/firebase';
 import { ArrowUpRight, Landmark, CreditCard, DollarSign, AlertCircle, CheckCircle2, ShieldCheck, Key, X, ShieldAlert, Clock, Copy, Check, FileText } from 'lucide-react';
 import { PaymentProofOptionsModal } from './PaymentProofOptionsModal';
-import { triggerOpenSVBLiveChat } from './SupportChatWidget';
-import { openLiveAgentEmail } from '../utils/supportEmail';
+import { openLiveAgentEmail, openTawkLiveChat } from '../utils/supportEmail';
 import { BackButton } from './BackButton';
 
 interface WithdrawPanelProps {
@@ -158,7 +157,7 @@ export const WithdrawPanel: React.FC<WithdrawPanelProps> = ({ user, onSuccess, o
       setDepositSuccessMsg(`Connecting to SVB Live Chat...`);
       
       setTimeout(() => {
-        triggerOpenSVBLiveChat();
+        openTawkLiveChat();
         setDepositSuccessMsg(null);
       }, 500);
     } catch (err: any) {

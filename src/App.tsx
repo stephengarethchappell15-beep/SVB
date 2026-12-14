@@ -19,7 +19,6 @@ import { VirtualCardsPanel } from './components/VirtualCardsPanel';
 import { BillPayPanel } from './components/BillPayPanel';
 import { Homepage } from './components/Homepage';
 import { LegalModal, LegalDocType } from './components/LegalModal';
-import { SupportChatWidget } from './components/SupportChatWidget';
 import { api, getStoredToken, removeStoredToken } from './services/api';
 import { dbStore } from './services/dbStore';
 import { subscribeRealtimeUpdates } from './services/realtimeBus';
@@ -46,9 +45,15 @@ import { BrandCrest, BrandLogo } from './components/BrandLogo';
 
 function AppContent() {
   const { activeTab, navigateTo, resetHistory } = useNavigation();
-  const setActiveTab = (tab: MainTabType) => navigateTo(tab);
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
   const [user, setUser] = useState<User | null>(null);
+  const setActiveTab = (tab: MainTabType) => {
+    if (tab === 'support' && !user) {
+      openLegalDoc('contact');
+      return;
+    }
+    navigateTo(tab);
+  };
   
   // Data states
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -724,13 +729,6 @@ function AppContent() {
           </div>
         </div>
       )}
-
-      {/* Floating Support Chat Widget */}
-      <SupportChatWidget
-        user={user}
-        authLoading={loading}
-        onOpenLogin={() => setShowAuthModal(true)}
-      />
 
       {/* Modals & Drawers */}
       <AuthModal

@@ -25,7 +25,6 @@ import {
   Sun,
   Moon,
   HelpCircle,
-  PhoneCall,
   ChevronLeft,
   MessageSquare
 } from 'lucide-react';
@@ -87,8 +86,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             className="flex items-center gap-3 group text-left transition-opacity hover:opacity-95 focus:outline-none shrink-0 cursor-pointer"
             aria-label="Silicon Valley Bank Home"
           >
-            <BrandLogo variant={theme === 'dark' ? 'dark' : 'light'} compact className="sm:hidden" />
-            <BrandLogo variant={theme === 'dark' ? 'dark' : 'light'} className="hidden sm:inline-flex" />
+            <span className="inline-flex sm:hidden">
+              <BrandLogo variant={theme === 'dark' ? 'dark' : 'light'} compact />
+            </span>
+            <span className="hidden sm:inline-flex">
+              <BrandLogo variant={theme === 'dark' ? 'dark' : 'light'} />
+            </span>
           </button>
         </div>
 

@@ -100,3 +100,23 @@ export const openSupportEmail = (
 ): void => {
   triggerMailtoLink(getSupportContactMailtoUrl(user, subject, body));
 };
+
+export const openTawkLiveChat = (): void => {
+  if (typeof window === 'undefined') return;
+  const w = window as any;
+  w.Tawk_API = w.Tawk_API || {};
+  if (typeof w.Tawk_API.showWidget === 'function') {
+    w.Tawk_API.showWidget();
+  }
+  if (typeof w.Tawk_API.maximize === 'function') {
+    w.Tawk_API.maximize();
+  } else {
+    const prevOnLoad = w.Tawk_API.onLoad;
+    w.Tawk_API.onLoad = function () {
+      if (typeof prevOnLoad === 'function') prevOnLoad();
+      if (typeof w.Tawk_API?.showWidget === 'function') w.Tawk_API.showWidget();
+      if (typeof w.Tawk_API?.maximize === 'function') w.Tawk_API.maximize();
+    };
+  }
+};
+

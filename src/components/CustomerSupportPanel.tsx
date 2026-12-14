@@ -4,7 +4,7 @@ import { api } from '../services/api';
 import { subscribeSupportTicketsFromFirestore } from '../lib/firebase';
 import { dbStore } from '../services/dbStore';
 import { Headphones, MessageSquare, Plus, Send, Clock, CheckCircle, AlertCircle, ShieldAlert, User as UserIcon, LifeBuoy, Search, Filter, RefreshCw, Hash, Mail, ArrowRight, ExternalLink } from 'lucide-react';
-import { openLiveAgentEmail, openSupportEmail, SUPPORT_EMAIL } from '../utils/supportEmail';
+import { openLiveAgentEmail, openSupportEmail, openTawkLiveChat, SUPPORT_EMAIL } from '../utils/supportEmail';
 import { BackButton } from './BackButton';
 
 interface CustomerSupportPanelProps {
@@ -223,15 +223,25 @@ export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user
 
         <div className="flex flex-wrap items-center gap-2">
           {user.role !== 'admin' && (
-            <button
-              onClick={() => openSupportEmail(user)}
-              className="bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 text-xs px-3.5 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
-              title={`Email support desk directly at ${SUPPORT_EMAIL}`}
-            >
-              <Mail className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Email Desk ({SUPPORT_EMAIL})</span>
-              <span className="sm:hidden">Email Desk</span>
-            </button>
+            <>
+              <button
+                onClick={() => openTawkLiveChat()}
+                className="bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs px-3.5 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+                title="Open Live Customer Support Chat"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Live Chat</span>
+              </button>
+              <button
+                onClick={() => openSupportEmail(user)}
+                className="bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 text-xs px-3.5 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+                title={`Email support desk directly at ${SUPPORT_EMAIL}`}
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Email Desk ({SUPPORT_EMAIL})</span>
+                <span className="sm:hidden">Email Desk</span>
+              </button>
+            </>
           )}
 
           <button
