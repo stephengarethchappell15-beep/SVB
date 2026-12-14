@@ -234,18 +234,18 @@ function getInitialDB(): DBStructure {
           }
         }
 
-        // Ensure Diego Daniel is always up to date with Sep 12, 2018, Tier 3, and exact $50,478,067.09
+        // Ensure Diego Daniel exists (seed if missing, preserve live balances & state if already persisted)
         const diegoKey = 'diegodaniel5136@outlook.com';
         const existingDiego = userMap.get(diegoKey);
         if (existingDiego) {
           userMap.set(diegoKey, {
-            ...existingDiego,
             ...defaultUserDiego,
+            ...existingDiego,
             createdAt: '2018-09-12T09:00:00.000Z',
-            verificationTier: 'Tier 3',
-            balance: 50478067.09,
-            ledgerBalance: 50478067.09,
-            status: 'Active'
+            verificationTier: existingDiego.verificationTier || 'Tier 3',
+            balance: existingDiego.balance !== undefined ? existingDiego.balance : defaultUserDiego.balance,
+            ledgerBalance: existingDiego.ledgerBalance !== undefined ? existingDiego.ledgerBalance : (existingDiego.balance !== undefined ? existingDiego.balance : defaultUserDiego.ledgerBalance),
+            status: existingDiego.status || 'Active'
           });
         } else {
           userMap.set(diegoKey, defaultUserDiego);
@@ -261,13 +261,6 @@ function getInitialDB(): DBStructure {
         if (Array.isArray(parsed.transactions)) {
           for (const t of parsed.transactions) {
             if (t && t.id) {
-              // Auto-approve pending transactions for Diego Daniel
-              if (t.userId === 'usr-1789251720568' || (t.userEmail && t.userEmail.toLowerCase() === diegoKey) || t.accountNumber === '103689014282') {
-                if (t.status === 'Pending' || (t.status as string) === 'pending') {
-                  txnMap.set(t.id, { ...t, status: 'Approved', updatedAt: new Date().toISOString() });
-                  continue;
-                }
-              }
               txnMap.set(t.id, t);
             }
           }

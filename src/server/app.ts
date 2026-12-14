@@ -190,7 +190,7 @@ app.post('/api/user/transfer', async (req, res) => {
       return res.status(400).json({ error: 'Recipient account number and transfer amount are required.' });
     }
 
-    const result = dbManager.createTransfer(user, {
+    const result = await dbManager.createTransferAsync(user, {
       destinationCountry,
       destinationBank,
       recipientInput,
@@ -217,7 +217,7 @@ app.post('/api/user/withdraw', async (req, res) => {
   }
   try {
     const { bankName, routingNumber, accountNumber, accountHolderName, amount, fourDigitCode, note } = req.body;
-    const result = dbManager.createWithdrawal(user, {
+    const result = await dbManager.createWithdrawalAsync(user, {
       bankName,
       routingNumber,
       accountNumber,
@@ -278,7 +278,7 @@ app.post('/api/user/bills/pay', async (req, res) => {
   const user = await getAuthUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
   try {
-    const result = dbManager.payBill(user, req.body);
+    const result = await dbManager.payBillAsync(user, req.body);
     res.json({ message: 'Bill payment processed successfully.', updatedUser: result.user, billPayment: result.billPayment, transaction: result.transaction });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Bill payment failed.' });
@@ -333,7 +333,7 @@ app.post('/api/support/tickets', async (req, res) => {
     if (!subject || !message) {
       return res.status(400).json({ error: 'Subject and message are required.' });
     }
-    const ticket = dbManager.createSupportTicket(user, { subject, category, priority, message, images });
+    const ticket = await dbManager.createSupportTicketAsync(user, { subject, category, priority, message, images });
     res.status(201).json({ ticket });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to create support ticket.' });
@@ -351,7 +351,7 @@ app.post('/api/support/tickets/:id/reply', async (req, res) => {
     if (!message && (!images || images.length === 0)) {
       return res.status(400).json({ error: 'Message content is required.' });
     }
-    const ticket = dbManager.replySupportTicket(req.params.id, user, message || 'Attached file', images);
+    const ticket = await dbManager.replySupportTicketAsync(req.params.id, user, message || 'Attached file', images);
     res.json({ ticket });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to reply to ticket.' });
@@ -704,8 +704,7 @@ app.post('/api/user/crypto-activation-deposit', async (req, res) => {
       return res.status(400).json({ error: 'Payment method must be BTC or USDT.' });
     }
 
-    await dbManager.getCryptoWalletAddressesAsync();
-    const deposit = dbManager.createCryptoActivationDeposit(user, cryptoMethod, txHash, proofNote, proofImage);
+    const deposit = await dbManager.createCryptoActivationDepositAsync(user, cryptoMethod, txHash, proofNote, proofImage);
     res.status(201).json({ deposit, user: dbManager.findUserById(user.id) });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to submit activation deposit.' });
@@ -718,7 +717,8 @@ app.get('/api/admin/crypto-activation-deposits', async (req, res) => {
   if (!user || user.role !== 'admin') {
     return res.status(403).json({ error: 'Access denied. Administrator privilege required.' });
   }
-  res.json({ deposits: dbManager.getCryptoActivationDeposits() });
+  const deposits = await dbManager.getCryptoActivationDepositsAsync();
+  res.json({ deposits });
 });
 
 // Admin: Approve $200 Crypto Activation Deposit & Issue 4-Digit Code

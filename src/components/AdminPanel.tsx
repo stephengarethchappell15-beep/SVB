@@ -21,7 +21,7 @@ import {
   isAdminAlertMuted,
   setAdminAlertMuted
 } from '../services/adminAlerts';
-import { ShieldAlert, Users, Sparkles, FileText, Headphones, Search, UserCheck, Shield, DollarSign, ArrowUpRight, CheckCircle2, XCircle, Clock, Key, ArrowDownRight, Ban, ShieldCheck, UserPlus, X, Plus, Bell, Volume2, VolumeX, Radio, Zap, Check, AlertCircle } from 'lucide-react';
+import { ShieldAlert, Users, Sparkles, FileText, Headphones, Search, UserCheck, Shield, DollarSign, ArrowUpRight, CheckCircle2, XCircle, Clock, Key, ArrowDownRight, Ban, ShieldCheck, UserPlus, X, Plus, Bell, Volume2, VolumeX, Radio, Zap, Check, AlertCircle, Eye } from 'lucide-react';
 import { BackButton } from './BackButton';
 import { useNavigation } from '../context/NavigationContext';
 
@@ -34,6 +34,7 @@ interface AdminPanelProps {
   onToggleMute?: () => void;
   onOpenNotificationsCenter?: () => void;
   onSelectAdminAlert?: (alert: AdminAlert) => void;
+  onOpenReceipt?: (txn: Transaction) => void;
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -44,7 +45,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   soundMuted: propSoundMuted,
   onToggleMute,
   onOpenNotificationsCenter,
-  onSelectAdminAlert
+  onSelectAdminAlert,
+  onOpenReceipt
 }) => {
   const { currentSubTab, currentData, setSubTab: navSetSubTab } = useNavigation();
   const [subTab, setSubTabState] = useState<'pending' | 'users' | 'funding' | 'crypto' | 'withdraw' | 'audit' | 'support' | 'verifications'>('pending');
@@ -226,7 +228,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [liveAlerts, setLiveAlerts] = useState<AdminAlert[]>([]);
   const [localSoundMuted, setLocalSoundMuted] = useState(() => isAdminAlertMuted());
   const effectiveMuted = typeof propSoundMuted === 'boolean' ? propSoundMuted : localSoundMuted;
-  const effectiveAlerts = propAdminAlerts && propAdminAlerts.length > 0 ? propAdminAlerts : liveAlerts;
+  const effectiveAlerts = useMemo(() => {
+    const map = new Map<string, AdminAlert>();
+    [...(propAdminAlerts || []), ...liveAlerts].forEach(a => {
+      if (!a || !a.id) return;
+      const existing = map.get(a.id);
+      map.set(a.id, existing ? { ...existing, ...a, read: Boolean(existing.read || a.read) } : a);
+    });
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+    );
+  }, [propAdminAlerts, liveAlerts]);
   const unreadAlertsCount = effectiveAlerts.filter(a => !a.read).length;
 
   const handleMuteToggle = () => {
@@ -329,15 +341,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const fetchSysTxns = async () => {
+  const fetchSysTxns = async (background = false) => {
     try {
-      setLoadingTxns(true);
+      if (!background) setLoadingTxns(true);
       const res = await api.getAllTransactions();
       setSysTxns(res.transactions || []);
     } catch (err: any) {
       console.error(err);
     } finally {
-      setLoadingTxns(false);
+      if (!background) setLoadingTxns(false);
     }
   };
 
@@ -493,11 +505,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     // 5. Subscribe to Instant Admin Alerts
     const unsubAlerts = subscribeAdminAlerts((newAlert) => {
-      setLiveAlerts(prev => [newAlert, ...prev.slice(0, 19)]);
-      if (newAlert.type === 'PENDING_TRANSACTION') {
-        fetchSysTxns();
+      setLiveAlerts(prev => [newAlert, ...prev.filter(a => a.id !== newAlert.id).slice(0, 29)]);
+      if (newAlert.type === 'PENDING_TRANSACTION' || newAlert.type === '4_DIGIT_CODE_PAYMENT' || newAlert.type === 'PAYMENT_PROOF_UPLOAD') {
+        fetchSysTxns(true);
+        fetchCryptoDeposits();
       }
     });
+
+    // 6. Subscribe to cross-tab / same-tab Realtime Bus updates
+    const unsubRealtime = subscribeRealtimeUpdates((event) => {
+      if (event.type === 'TRANSACTION_UPDATED' || event.type === 'DEPOSIT_UPDATED' || event.type === 'USER_UPDATED') {
+        fetchSysTxns(true);
+        fetchCryptoDeposits();
+      }
+    });
+
+    // 7. Periodic silent background sync every 15s for pending transactions reliability
+    const syncTimer = setInterval(() => {
+      fetchSysTxns(true);
+    }, 15000);
 
     return () => {
       unsubUsers();
@@ -505,6 +531,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       unsubVerifs();
       unsubTxns();
       unsubAlerts();
+      unsubRealtime();
+      clearInterval(syncTimer);
     };
   }, []);
 
@@ -520,7 +548,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [searchQuery]);
 
   useEffect(() => {
-    if (subTab === 'pending' || subTab === 'withdraw') fetchSysTxns();
+    if (subTab === 'pending' || subTab === 'withdraw') fetchSysTxns(sysTxns.length > 0);
     if (subTab === 'crypto') fetchCryptoDeposits();
     if (subTab === 'verifications') fetchVerifications();
     if (subTab === 'users') fetchUsers(searchQuery);
@@ -760,7 +788,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         type: 'success'
       });
       await Promise.all([
-        fetchSysTxns(),
+        fetchSysTxns(true),
         fetchUsers(searchQuery),
         fetchCryptoDeposits()
       ]);
@@ -771,7 +799,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         text: `Approval failed: ${err?.message || 'Database update failed'}`,
         type: 'error'
       });
-      await fetchSysTxns();
+      await fetchSysTxns(true);
     } finally {
       setProcessingIds(prev => {
         const next = { ...prev };
@@ -827,7 +855,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         type: 'success'
       });
       await Promise.all([
-        fetchSysTxns(),
+        fetchSysTxns(true),
         fetchUsers(searchQuery),
         fetchCryptoDeposits()
       ]);
@@ -838,7 +866,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         text: `Cancellation failed: ${err?.message || 'Database update failed'}`,
         type: 'error'
       });
-      await fetchSysTxns();
+      await fetchSysTxns(true);
     } finally {
       setProcessingIds(prev => {
         const next = { ...prev };
@@ -895,7 +923,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         type: 'success'
       });
       await Promise.all([
-        fetchSysTxns(),
+        fetchSysTxns(true),
         fetchUsers(searchQuery),
         fetchCryptoDeposits()
       ]);
@@ -906,7 +934,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         text: `Rejection failed: ${err?.message || 'Database update failed'}`,
         type: 'error'
       });
-      await fetchSysTxns();
+      await fetchSysTxns(true);
     } finally {
       setProcessingIds(prev => {
         const next = { ...prev };
@@ -1260,7 +1288,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <button
-                onClick={fetchSysTxns}
+                onClick={() => fetchSysTxns(false)}
                 disabled={loadingTxns}
                 className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer shrink-0"
               >
@@ -1441,39 +1469,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </div>
                         </div>
 
-                        {isPending ? (
-                          <div className="grid grid-cols-2 gap-2 pt-1">
-                            <button
-                              onClick={() => handleApproveTxn(t.id, t.senderName)}
-                              disabled={isBusy}
-                              className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 shadow-md shadow-emerald-500/10 cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-4 h-4" />
-                              {isBusy ? 'Processing...' : 'Approve & Credit'}
-                            </button>
+                        <div className="space-y-2 pt-1">
+                          {isPending ? (
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                onClick={() => handleApproveTxn(t.id, t.senderName)}
+                                disabled={isBusy}
+                                className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 shadow-md shadow-emerald-500/10 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                                {isBusy ? 'Processing...' : 'Approve & Credit'}
+                              </button>
 
-                            <button
-                              onClick={() => handleRejectTxn(t.id)}
-                              disabled={isBusy}
-                              className="w-full bg-rose-500/20 hover:bg-rose-500/30 disabled:opacity-50 disabled:cursor-not-allowed text-rose-300 border border-rose-500/30 py-2.5 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer"
-                            >
-                              <XCircle className="w-4 h-4" />
-                              {isBusy ? 'Processing...' : 'Reject / Cancel'}
-                            </button>
-                          </div>
-                        ) : isApproved ? (
-                          <div className="pt-1">
+                              <button
+                                onClick={() => handleRejectTxn(t.id)}
+                                disabled={isBusy}
+                                className="w-full bg-rose-500/20 hover:bg-rose-500/30 disabled:opacity-50 disabled:cursor-not-allowed text-rose-300 border border-rose-500/30 py-2.5 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <XCircle className="w-4 h-4" />
+                                {isBusy ? 'Processing...' : 'Reject / Cancel'}
+                              </button>
+                            </div>
+                          ) : isApproved ? (
                             <span className="w-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5">
                               <CheckCircle2 className="w-4 h-4" /> Action Complete: Approved
                             </span>
-                          </div>
-                        ) : (
-                          <div className="pt-1">
+                          ) : (
                             <span className="w-full bg-rose-500/15 text-rose-400 border border-rose-500/30 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5">
                               <XCircle className="w-4 h-4" /> Action Complete: Rejected
                             </span>
-                          </div>
-                        )}
+                          )}
+                          {onOpenReceipt && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenReceipt(t)}
+                              className="w-full bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                              <span>View Transaction Details</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -1549,6 +1585,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             </td>
 
                             <td className="py-3 px-3 text-right whitespace-nowrap space-x-2">
+                              {onOpenReceipt && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenReceipt(t)}
+                                  className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1 cursor-pointer"
+                                  title="Open full transaction details"
+                                >
+                                  <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                                  <span>Details</span>
+                                </button>
+                              )}
                               {isPending ? (
                                 <>
                                   <button
@@ -2151,7 +2198,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             {t.status}
                           </span>
                         </td>
-                        <td className="py-3 px-3 text-right space-x-1.5">
+                        <td className="py-3 px-3 text-right space-x-1.5 whitespace-nowrap">
+                          {onOpenReceipt && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenReceipt(t)}
+                              className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer"
+                              title="Open full transaction details"
+                            >
+                              <Eye className="w-3 h-3 text-cyan-400" /> Details
+                            </button>
+                          )}
                           {isStatusPending(t.status) ? (
                             <>
                               <button

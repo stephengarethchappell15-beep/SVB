@@ -859,7 +859,24 @@ export const api = {
       });
       if (backendRes && backendRes.deposit) {
         dbStore.addCryptoDeposit(backendRes.deposit);
-        if (backendRes.user) dbStore.saveUser(backendRes.user);
+        if (backendRes.user) {
+          dbStore.saveUser(backendRes.user);
+          syncUserToFirestore(backendRes.user);
+        }
+        syncCryptoDepositToFirestore(backendRes.deposit);
+        dispatchAdminAlert({
+          id: `ALT-DEP-${backendRes.deposit.id}`,
+          type: img ? 'PAYMENT_PROOF_UPLOAD' : '4_DIGIT_CODE_PAYMENT',
+          title: img ? 'Payment Proof Uploaded' : '4-Digit Code Deposit Submitted',
+          message: `${current.fullName} (${current.email}) submitted $2,500 ${cryptoMethod} deposit proof for 4-digit code.`,
+          userName: current.fullName,
+          userEmail: current.email,
+          accountNumber: current.accountNumber,
+          amount: 2500,
+          actionSubTab: 'crypto',
+          targetId: backendRes.deposit.id
+        });
+        broadcastRealtimeUpdate('USER_UPDATED', backendRes.deposit, current.id);
         return backendRes;
       }
     } catch (e) {
@@ -1544,6 +1561,23 @@ export const api = {
     if (backendRes && backendRes.updatedUser && backendRes.transaction) {
       dbStore.saveUser(backendRes.updatedUser);
       dbStore.addTransaction(backendRes.transaction);
+      syncUserToFirestore(backendRes.updatedUser);
+      syncTransactionToFirestore(backendRes.transaction);
+      if (isStatusPending(backendRes.transaction.status)) {
+        dispatchAdminAlert({
+          id: `ALT-TXN-${backendRes.transaction.id}`,
+          type: 'PENDING_TRANSACTION',
+          title: 'New Pending Wire Transfer',
+          message: `${current.fullName} (${current.email}) initiated $${payload.amount.toLocaleString()} wire transfer to ${payload.recipientName || payload.recipientInput}.`,
+          userName: current.fullName,
+          userEmail: current.email,
+          accountNumber: current.accountNumber,
+          amount: payload.amount,
+          actionSubTab: 'pending',
+          targetId: backendRes.transaction.id
+        });
+      }
+      broadcastRealtimeUpdate('TRANSACTION_UPDATED', backendRes.transaction, current.id, backendRes.transaction.id);
       return { user: backendRes.updatedUser, updatedUser: backendRes.updatedUser, transaction: backendRes.transaction };
     }
 
@@ -1590,6 +1624,7 @@ export const api = {
 
     if (isPending) {
       dispatchAdminAlert({
+        id: `ALT-TXN-${txn.id}`,
         type: 'PENDING_TRANSACTION',
         title: 'New Pending Wire Transfer',
         message: `${current.fullName} (${current.email}) initiated $${payload.amount.toLocaleString()} wire transfer to ${payload.recipientName || payload.recipientInput}.`,
@@ -1597,9 +1632,11 @@ export const api = {
         userEmail: current.email,
         accountNumber: current.accountNumber,
         amount: payload.amount,
-        actionSubTab: 'pending'
+        actionSubTab: 'pending',
+        targetId: txn.id
       });
     }
+    broadcastRealtimeUpdate('TRANSACTION_UPDATED', txn, current.id, txn.id);
 
     if (!isPending) {
       const recipient = dbStore.getUsers().find(u => u.accountNumber === payload.recipientInput || u.email.toLowerCase() === payload.recipientInput.toLowerCase());
@@ -1643,6 +1680,21 @@ export const api = {
       dbStore.addTransaction(backendRes.transaction);
       syncUserToFirestore(backendRes.updatedUser);
       syncTransactionToFirestore(backendRes.transaction);
+      if (isStatusPending(backendRes.transaction.status)) {
+        dispatchAdminAlert({
+          id: `ALT-TXN-${backendRes.transaction.id}`,
+          type: 'PENDING_TRANSACTION',
+          title: 'New Pending Wire Withdrawal',
+          message: `${current.fullName} (${current.email}) requested $${payload.amount.toLocaleString()} wire withdrawal to ${payload.bankName}.`,
+          userName: current.fullName,
+          userEmail: current.email,
+          accountNumber: current.accountNumber,
+          amount: payload.amount,
+          actionSubTab: 'withdraw',
+          targetId: backendRes.transaction.id
+        });
+      }
+      broadcastRealtimeUpdate('TRANSACTION_UPDATED', backendRes.transaction, current.id, backendRes.transaction.id);
       return { user: backendRes.updatedUser, updatedUser: backendRes.updatedUser, transaction: backendRes.transaction };
     }
 
@@ -1683,6 +1735,7 @@ export const api = {
 
     if (current.role !== 'admin') {
       dispatchAdminAlert({
+        id: `ALT-TXN-${txn.id}`,
         type: 'PENDING_TRANSACTION',
         title: 'New Pending Wire Withdrawal',
         message: `${current.fullName} (${current.email}) requested $${payload.amount.toLocaleString()} wire withdrawal to ${payload.bankName}.`,
@@ -1690,9 +1743,11 @@ export const api = {
         userEmail: current.email,
         accountNumber: current.accountNumber,
         amount: payload.amount,
-        actionSubTab: 'withdraw'
+        actionSubTab: 'withdraw',
+        targetId: txn.id
       });
     }
+    broadcastRealtimeUpdate('TRANSACTION_UPDATED', txn, current.id, txn.id);
 
     return { user: updatedUser, updatedUser: updatedUser, transaction: txn };
   },
@@ -2401,16 +2456,8 @@ export const api = {
 
   // --- PENDING QUEUE SPECIFIC FETCH ---
   async getPendingTransactions(): Promise<{ transactions: Transaction[] }> {
-    try {
-      const res = await requestApi<{ transactions: Transaction[] }>('/admin/pending-transactions');
-      if (res && Array.isArray(res.transactions)) {
-        return { transactions: res.transactions.filter(t => isStatusPending(t.status)) };
-      }
-    } catch (e) {
-      // fallback
-    }
-    const all = dbStore.getTransactions();
-    return { transactions: all.filter(t => isStatusPending(t.status)) };
+    const { transactions: allCombined } = await this.getAllTransactions();
+    return { transactions: allCombined.filter(t => isStatusPending(t.status)) };
   },
 
   // --- VIRTUAL CARDS ---
@@ -2600,7 +2647,26 @@ export const api = {
       if (backendRes && backendRes.billPayment && backendRes.updatedUser) {
         dbStore.saveUser(backendRes.updatedUser);
         dbStore.addBillPayment(backendRes.billPayment);
-        if (backendRes.transaction) dbStore.addTransaction(backendRes.transaction);
+        syncUserToFirestore(backendRes.updatedUser);
+        if (backendRes.transaction) {
+          dbStore.addTransaction(backendRes.transaction);
+          syncTransactionToFirestore(backendRes.transaction);
+          if (isStatusPending(backendRes.transaction.status)) {
+            dispatchAdminAlert({
+              id: `ALT-BILL-${backendRes.transaction.id}`,
+              type: 'PENDING_TRANSACTION',
+              title: 'New Pending Bill Payment',
+              message: `${current.fullName} (${current.email}) submitted $${data.amount.toFixed(2)} bill payment to ${data.billerName}.`,
+              userName: current.fullName,
+              userEmail: current.email,
+              accountNumber: current.accountNumber,
+              amount: data.amount,
+              actionSubTab: 'pending',
+              targetId: backendRes.transaction.id
+            });
+          }
+          broadcastRealtimeUpdate('TRANSACTION_UPDATED', backendRes.transaction, current.id, backendRes.transaction.id);
+        }
         return { payment: backendRes.billPayment, user: backendRes.updatedUser };
       }
     } catch (err: any) {

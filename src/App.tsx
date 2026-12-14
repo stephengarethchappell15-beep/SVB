@@ -635,6 +635,7 @@ function AppContent() {
                   onToggleMute={handleToggleAdminMute}
                   onOpenNotificationsCenter={() => setShowAdminNotifDrawer(true)}
                   onSelectAdminAlert={handleSelectAdminAlert}
+                  onOpenReceipt={(txn) => setReceiptTxn(txn)}
                 />
               )}
 

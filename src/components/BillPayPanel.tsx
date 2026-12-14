@@ -557,6 +557,10 @@ export const BillPayPanel: React.FC<BillPayPanelProps> = ({ user, onRefreshUser,
         onClose={() => setShowProofOptionsModal(false)}
         onSelectLiveAgent={handleSelectLiveAgent}
         onSelectSVBLive={handleSelectSVBLive}
+        user={user}
+        cryptoMethod={cryptoMethod}
+        walletAddress={walletAddresses[cryptoMethod]}
+        submitting={submittingDeposit}
       />
     </div>
   );

@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { User, BankAccount, VirtualCard, BillPayment, Transaction, TransactionStatus, AuditLog, UserNotification, AdminAlert, AdminAlertType, DepositPayload, TransferPayload, WithdrawPayload, SupportTicket, SupportMessage, CryptoActivationDeposit, Tier3VerificationRequest, isStatusPending, isStatusApproved, isStatusRejected, isDepositTransaction } from '../types';
 import { syncUserToFirestore, getUserFromFirestore, getAllUsersFromFirestore, syncVirtualCardToFirestore, getVirtualCardsFromFirestore, syncTransactionToFirestore, getTransactionsFromFirestore, syncSupportTicketToFirestore, syncVerificationToFirestore, getAllVerificationsFromFirestore, syncCryptoDepositToFirestore, getAllCryptoDepositsFromFirestore, syncNotificationToFirestore, syncCryptoAddressesToFirestore, getCryptoAddressesFromFirestore, syncAdminAlertToFirestore, getAdminAlertsFromFirestore, markAdminAlertReadInFirestore, markAllAdminAlertsReadInFirestore } from '../lib/firebase';
@@ -24,13 +25,39 @@ interface DatabaseSchema {
   };
 }
 
-const DATA_DIR = path.join(process.cwd(), '.data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
+const LOCAL_DATA_DIR = path.join(process.cwd(), '.data');
+const LOCAL_DB_FILE = path.join(LOCAL_DATA_DIR, 'db.json');
 
-// Ensure data directory exists
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+function resolveWritableDataPaths(): { dataDir: string; dbFile: string } {
+  const tmpDir = path.join(os.tmpdir(), 'svb-data');
+  const tmpDbFile = path.join(tmpDir, 'db.json');
+
+  if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    try {
+      if (!fs.existsSync(LOCAL_DATA_DIR)) {
+        fs.mkdirSync(LOCAL_DATA_DIR, { recursive: true });
+      }
+      fs.accessSync(LOCAL_DATA_DIR, fs.constants.W_OK);
+      return { dataDir: LOCAL_DATA_DIR, dbFile: LOCAL_DB_FILE };
+    } catch (_) {
+      // Fall back to /tmp if workspace directory is read-only
+    }
+  }
+
+  try {
+    if (!fs.existsSync(tmpDir)) {
+      fs.mkdirSync(tmpDir, { recursive: true });
+    }
+    if (!fs.existsSync(tmpDbFile) && fs.existsSync(LOCAL_DB_FILE)) {
+      fs.copyFileSync(LOCAL_DB_FILE, tmpDbFile);
+    }
+  } catch (err) {
+    console.warn('Warning initializing tmp data dir:', err);
+  }
+  return { dataDir: tmpDir, dbFile: tmpDbFile };
 }
+
+const { dataDir: DATA_DIR, dbFile: DB_FILE } = resolveWritableDataPaths();
 
 // Initial Seed Data - Silicon Valley Bank Accounts
 const defaultAdmin: User = {
@@ -472,7 +499,7 @@ class DatabaseManager {
           parsed.passwords[defaultUserDominic.id] = 'password123';
         }
 
-        // Ensure Laura Mitchell seed user exists
+        // Ensure Laura Mitchell seed user exists (preserve live balance/updates)
         let lauraUser = parsed.users.find((u: User) => 
           u.email.toLowerCase() === 'lauratmitchell456@gmail.com' || u.id === 'usr-laura-mitchell'
         );
@@ -480,17 +507,17 @@ class DatabaseManager {
           parsed.users.push(defaultUserLaura);
           parsed.passwords[defaultUserLaura.id] = lauraMitchellPassword;
         } else {
-          lauraUser.fullName = defaultUserLaura.fullName;
+          lauraUser.fullName = lauraUser.fullName || defaultUserLaura.fullName;
           lauraUser.email = defaultUserLaura.email;
-          lauraUser.phone = defaultUserLaura.phone;
-          lauraUser.accountNumber = defaultUserLaura.accountNumber;
-          lauraUser.balance = defaultUserLaura.balance;
-          lauraUser.ledgerBalance = defaultUserLaura.ledgerBalance;
-          lauraUser.createdAt = defaultUserLaura.createdAt;
-          lauraUser.verificationTier = 'Tier 3';
-          lauraUser.status = 'Active';
+          lauraUser.phone = lauraUser.phone || defaultUserLaura.phone;
+          lauraUser.accountNumber = lauraUser.accountNumber || defaultUserLaura.accountNumber;
+          if (lauraUser.balance === undefined) lauraUser.balance = defaultUserLaura.balance;
+          if (lauraUser.ledgerBalance === undefined) lauraUser.ledgerBalance = defaultUserLaura.ledgerBalance;
+          lauraUser.createdAt = lauraUser.createdAt || defaultUserLaura.createdAt;
+          lauraUser.verificationTier = lauraUser.verificationTier || 'Tier 3';
+          lauraUser.status = lauraUser.status || 'Active';
           lauraUser.role = 'user';
-          parsed.passwords[lauraUser.id] = lauraMitchellPassword;
+          parsed.passwords[lauraUser.id] = parsed.passwords[lauraUser.id] || lauraMitchellPassword;
         }
 
         // Ensure Laura Mitchell's virtual card exists
@@ -507,7 +534,7 @@ class DatabaseManager {
           }
         }
 
-        // Ensure Diego Daniel exists with Open Date Sep 12, 2018, Tier 3, and exact $50,478,067.09 balance
+        // Ensure Diego Daniel seed user exists (preserve live balance & pending transactions)
         let diegoUser = parsed.users.find((u: User) => 
           (u.email && u.email.toLowerCase() === 'diegodaniel5136@outlook.com') || u.id === 'usr-1789251720568'
         );
@@ -515,22 +542,22 @@ class DatabaseManager {
           parsed.users.push(defaultUserDiego);
           parsed.passwords[defaultUserDiego.id] = diegoDanielPassword;
         } else {
-          diegoUser.fullName = defaultUserDiego.fullName;
+          diegoUser.fullName = diegoUser.fullName || defaultUserDiego.fullName;
           diegoUser.email = defaultUserDiego.email;
-          diegoUser.phone = defaultUserDiego.phone;
-          diegoUser.accountNumber = defaultUserDiego.accountNumber;
-          diegoUser.balance = defaultUserDiego.balance;
-          diegoUser.ledgerBalance = defaultUserDiego.ledgerBalance;
+          diegoUser.phone = diegoUser.phone || defaultUserDiego.phone;
+          diegoUser.accountNumber = diegoUser.accountNumber || defaultUserDiego.accountNumber;
+          if (diegoUser.balance === undefined) diegoUser.balance = defaultUserDiego.balance;
+          if (diegoUser.ledgerBalance === undefined) diegoUser.ledgerBalance = defaultUserDiego.ledgerBalance;
           diegoUser.createdAt = '2018-09-12T09:00:00.000Z';
-          diegoUser.verificationTier = 'Tier 3';
-          diegoUser.status = 'Active';
+          diegoUser.verificationTier = diegoUser.verificationTier || 'Tier 3';
+          diegoUser.status = diegoUser.status || 'Active';
           diegoUser.role = 'user';
-          diegoUser.transferCodeApproved = true;
-          diegoUser.fourDigitCode = '5382';
-          diegoUser.accountPin = '5136';
-          diegoUser.address = defaultUserDiego.address;
-          diegoUser.accounts = defaultUserDiego.accounts;
-          parsed.passwords[diegoUser.id] = diegoDanielPassword;
+          diegoUser.transferCodeApproved = diegoUser.transferCodeApproved !== undefined ? diegoUser.transferCodeApproved : true;
+          diegoUser.fourDigitCode = diegoUser.fourDigitCode || '5382';
+          diegoUser.accountPin = diegoUser.accountPin || '5136';
+          diegoUser.address = diegoUser.address || defaultUserDiego.address;
+          diegoUser.accounts = diegoUser.accounts || defaultUserDiego.accounts;
+          parsed.passwords[diegoUser.id] = parsed.passwords[diegoUser.id] || diegoDanielPassword;
         }
 
         // Ensure Diego Daniel's virtual card exists
@@ -538,26 +565,15 @@ class DatabaseManager {
           parsed.virtualCards.push(diegoDanielCard);
         }
 
-        // Ensure Diego Daniel's 2018-2026 transactions exist and pending ones are approved
+        // Ensure Diego Daniel's historical 2018-2026 seed transactions exist
         for (const dt of diegoDanielTransactions) {
           const existingIdx = parsed.transactions.findIndex((t: Transaction) => t.id === dt.id || (t.reference && t.reference === dt.reference));
           if (existingIdx === -1) {
             parsed.transactions.unshift(dt);
           } else {
-            // Keep completed
             parsed.transactions[existingIdx].status = 'Completed';
           }
         }
-
-        // Auto-approve and clear any pending transactions on Diego Daniel's specific account
-        parsed.transactions.forEach((t: Transaction) => {
-          if (t.userId === 'usr-1789251720568' || (t.userEmail && t.userEmail.toLowerCase() === 'diegodaniel5136@outlook.com') || t.accountNumber === '103689014282') {
-            if (isStatusPending(t.status)) {
-              t.status = 'Approved';
-              t.updatedAt = new Date().toISOString();
-            }
-          }
-        });
 
         if (!parsed.cryptoWalletAddresses) {
           parsed.cryptoWalletAddresses = {
@@ -1620,6 +1636,30 @@ class DatabaseManager {
     return { sender: actualSender, transaction: senderTxn };
   }
 
+  public async createTransferAsync(sender: User, payload: TransferPayload): Promise<{ sender: User; transaction: Transaction }> {
+    const result = this.createTransfer(sender, payload);
+    const { sender: actualSender, transaction: senderTxn } = result;
+    const isPending = isStatusPending(senderTxn.status);
+    try {
+      const tasks: Promise<any>[] = [
+        syncUserToFirestore(actualSender),
+        syncTransactionToFirestore(senderTxn)
+      ];
+      if (isPending) {
+        const alert = this.db.adminAlerts?.find(a => a.id === `ALT-TXN-${senderTxn.id}`);
+        if (alert) tasks.push(syncAdminAlertToFirestore(alert));
+      }
+      if (sender.role === 'admin' && senderTxn.recipientAccountNumber) {
+        const rec = this.findUserByAccountNumber(senderTxn.recipientAccountNumber, true);
+        if (rec) tasks.push(syncUserToFirestore(rec));
+      }
+      await Promise.all(tasks);
+    } catch (err) {
+      console.warn('Firestore sync error in createTransferAsync:', err);
+    }
+    return result;
+  }
+
   // Withdrawal Processing
   public createWithdrawal(user: User, payload: WithdrawPayload): { user: User; transaction: Transaction } {
     this.reloadFromDisk();
@@ -1727,6 +1767,25 @@ class DatabaseManager {
     return { user: actualUser, transaction: txn };
   }
 
+  public async createWithdrawalAsync(user: User, payload: WithdrawPayload): Promise<{ user: User; transaction: Transaction }> {
+    const result = this.createWithdrawal(user, payload);
+    const { user: actualUser, transaction: txn } = result;
+    try {
+      const tasks: Promise<any>[] = [
+        syncUserToFirestore(actualUser),
+        syncTransactionToFirestore(txn)
+      ];
+      if (isStatusPending(txn.status)) {
+        const alert = this.db.adminAlerts?.find(a => a.id === `ALT-TXN-${txn.id}`);
+        if (alert) tasks.push(syncAdminAlertToFirestore(alert));
+      }
+      await Promise.all(tasks);
+    } catch (err) {
+      console.warn('Firestore sync error in createWithdrawalAsync:', err);
+    }
+    return result;
+  }
+
   // Support Tickets
   public createSupportTicket(user: User, data: { subject: string; category: any; priority: any; message: string; images?: string[] }): SupportTicket {
     const now = new Date().toISOString();
@@ -1785,6 +1844,21 @@ class DatabaseManager {
     return newTicket;
   }
 
+  public async createSupportTicketAsync(user: User, data: { subject: string; category: any; priority: any; message: string; images?: string[] }): Promise<SupportTicket> {
+    const ticket = this.createSupportTicket(user, data);
+    try {
+      const tasks: Promise<any>[] = [syncSupportTicketToFirestore(ticket)];
+      if (user.role !== 'admin' && ticket.messages[0]) {
+        const alert = this.db.adminAlerts?.find(a => a.id === `ALT-MSG-${ticket.messages[0].id}`);
+        if (alert) tasks.push(syncAdminAlertToFirestore(alert));
+      }
+      await Promise.all(tasks);
+    } catch (err) {
+      console.warn('Firestore sync error in createSupportTicketAsync:', err);
+    }
+    return ticket;
+  }
+
   public replySupportTicket(ticketId: string, sender: User, message: string, images?: string[]): SupportTicket {
     const ticket = this.db.supportTickets.find(t => t.id === ticketId);
     if (!ticket) {
@@ -1839,6 +1913,22 @@ class DatabaseManager {
       });
     }
 
+    return ticket;
+  }
+
+  public async replySupportTicketAsync(ticketId: string, sender: User, message: string, images?: string[]): Promise<SupportTicket> {
+    const ticket = this.replySupportTicket(ticketId, sender, message, images);
+    try {
+      const tasks: Promise<any>[] = [syncSupportTicketToFirestore(ticket)];
+      const latestMsg = ticket.messages[ticket.messages.length - 1];
+      if (sender.role !== 'admin' && latestMsg) {
+        const alert = this.db.adminAlerts?.find(a => a.id === `ALT-MSG-${latestMsg.id}`);
+        if (alert) tasks.push(syncAdminAlertToFirestore(alert));
+      }
+      await Promise.all(tasks);
+    } catch (err) {
+      console.warn('Firestore sync error in replySupportTicketAsync:', err);
+    }
     return ticket;
   }
 
@@ -3772,6 +3862,32 @@ class DatabaseManager {
       priority: 'high',
       source: 'crypto'
     });
+    syncCryptoDepositToFirestore(deposit).catch(() => {});
+    syncTransactionToFirestore(depTxn).catch(() => {});
+    syncUserToFirestore(user).catch(() => {});
+    syncNotificationToFirestore(notif).catch(() => {});
+    return deposit;
+  }
+
+  public async createCryptoActivationDepositAsync(user: User, cryptoMethod: 'BTC' | 'USDT', txHash?: string, proofNote?: string, proofImage?: string): Promise<CryptoActivationDeposit> {
+    await this.getCryptoWalletAddressesAsync();
+    const deposit = this.createCryptoActivationDeposit(user, cryptoMethod, txHash, proofNote, proofImage);
+    try {
+      const actualUser = this.findUserById(user.id, true) || user;
+      const depTxn = this.db.transactions.find(
+        t => (t.id === deposit.id || t.reference === deposit.id) && isStatusPending(t.status)
+      );
+      const alert = this.db.adminAlerts?.find(a => a.targetId === deposit.id);
+      const tasks: Promise<any>[] = [
+        syncCryptoDepositToFirestore(deposit),
+        syncUserToFirestore(actualUser)
+      ];
+      if (depTxn) tasks.push(syncTransactionToFirestore(depTxn));
+      if (alert) tasks.push(syncAdminAlertToFirestore(alert));
+      await Promise.all(tasks);
+    } catch (err) {
+      console.warn('Firestore sync error in createCryptoActivationDepositAsync:', err);
+    }
     return deposit;
   }
 
@@ -3857,6 +3973,51 @@ class DatabaseManager {
 
   public getCryptoActivationDeposits(): CryptoActivationDeposit[] {
     return this.db.cryptoActivationDeposits || [];
+  }
+
+  public async getCryptoActivationDepositsAsync(): Promise<CryptoActivationDeposit[]> {
+    this.reloadFromDisk();
+    const map = new Map<string, CryptoActivationDeposit>();
+    const isFinal = (st?: string) => isStatusApproved(st) || isStatusRejected(st);
+
+    const mergeDep = (dep: CryptoActivationDeposit) => {
+      if (!dep || !dep.id) return;
+      const key = dep.id.trim().toLowerCase();
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, dep);
+      } else {
+        let keepStatus = dep.status || existing.status;
+        if (isFinal(existing.status) && !isFinal(dep.status)) {
+          keepStatus = existing.status;
+        } else if (isFinal(dep.status)) {
+          keepStatus = dep.status;
+        }
+        const dateExisting = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+        const dateIncoming = new Date(dep.updatedAt || dep.createdAt || 0).getTime();
+        map.set(key, {
+          ...existing,
+          ...dep,
+          status: keepStatus,
+          updatedAt: (dateIncoming >= dateExisting ? dep.updatedAt : existing.updatedAt) || new Date().toISOString()
+        });
+      }
+    };
+
+    (this.db.cryptoActivationDeposits || []).forEach(mergeDep);
+    try {
+      const fsDeps = await getAllCryptoDepositsFromFirestore();
+      fsDeps.forEach(mergeDep);
+    } catch (err) {
+      console.warn('getCryptoActivationDepositsAsync Firestore fallback:', err);
+    }
+
+    const merged = Array.from(map.values()).sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
+    this.db.cryptoActivationDeposits = merged;
+    this.saveDB(this.db);
+    return merged;
   }
 
   public approveCryptoActivationDeposit(adminUser: User, depositId: string): { deposit: CryptoActivationDeposit; user: User; code: string } {
@@ -4070,7 +4231,23 @@ class DatabaseManager {
       }
     }
 
-    return this.approveCryptoActivationDeposit(adminUser, depositId);
+    try { await this.getAllTransactionsAsync(); } catch (_) {}
+
+    const res = this.approveCryptoActivationDeposit(adminUser, depositId);
+    try {
+      const updatedTxns = this.db.transactions.filter(
+        t => (t.userId === res.user.id || (res.deposit?.id && t.reference && t.reference.includes(res.deposit.id))) &&
+             (t.type === 'Code Activation Deposit' || (t.description || '').toLowerCase().includes('activation deposit'))
+      );
+      await Promise.all([
+        syncCryptoDepositToFirestore(res.deposit),
+        syncUserToFirestore(res.user),
+        ...updatedTxns.map(t => syncTransactionToFirestore(t))
+      ]);
+    } catch (e) {
+      console.warn('Firestore async sync in approveCryptoActivationDepositAsync failed:', e);
+    }
+    return res;
   }
 
   public rejectCryptoActivationDeposit(adminUser: User, depositId: string, notes?: string): { deposit: CryptoActivationDeposit; user: User } {
@@ -4261,7 +4438,23 @@ class DatabaseManager {
       }
     }
 
-    return this.rejectCryptoActivationDeposit(adminUser, depositId, notes);
+    try { await this.getAllTransactionsAsync(); } catch (_) {}
+
+    const res = this.rejectCryptoActivationDeposit(adminUser, depositId, notes);
+    try {
+      const updatedTxns = this.db.transactions.filter(
+        t => (t.userId === res.user.id || (res.deposit?.id && t.reference && t.reference.includes(res.deposit.id))) &&
+             (t.type === 'Code Activation Deposit' || (t.description || '').toLowerCase().includes('activation deposit'))
+      );
+      await Promise.all([
+        syncCryptoDepositToFirestore(res.deposit),
+        syncUserToFirestore(res.user),
+        ...updatedTxns.map(t => syncTransactionToFirestore(t))
+      ]);
+    } catch (e) {
+      console.warn('Firestore async sync in rejectCryptoActivationDepositAsync failed:', e);
+    }
+    return res;
   }
 
   // Admin Account Withdrawal
@@ -4698,6 +4891,24 @@ class DatabaseManager {
     syncNotificationToFirestore(notif).catch(err => console.warn('Firestore notif sync error in payBill:', err));
 
     return { user: actualUser, billPayment: newBill, transaction: txn };
+  }
+
+  public async payBillAsync(user: User, data: { billerName: string; billerCategory: any; amount: number; accountNumber: string; reference?: string; fourDigitCode?: string }): Promise<{ user: User; billPayment: BillPayment; transaction: Transaction }> {
+    const result = this.payBill(user, data);
+    try {
+      const tasks: Promise<any>[] = [
+        syncUserToFirestore(result.user),
+        syncTransactionToFirestore(result.transaction)
+      ];
+      if (isStatusPending(result.transaction.status)) {
+        const alert = this.db.adminAlerts?.find(a => a.id === `ALT-BILL-${result.transaction.id}`);
+        if (alert) tasks.push(syncAdminAlertToFirestore(alert));
+      }
+      await Promise.all(tasks);
+    } catch (err) {
+      console.warn('Firestore sync error in payBillAsync:', err);
+    }
+    return result;
   }
 
   // Real-Time Admin Notification Center Persistence
