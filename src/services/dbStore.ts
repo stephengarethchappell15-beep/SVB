@@ -58,6 +58,25 @@ const DEFAULT_USERS: User[] = [
     createdAt: new Date('2024-01-01').toISOString()
   },
   {
+    id: 'admin-003',
+    fullName: 'Stephen Gareth Chappell',
+    email: 'stephengarethchappell15@gmail.com',
+    phone: '+1 (800) 555-0198',
+    accountNumber: '1099887755',
+    role: 'admin',
+    balance: 1000000.00,
+    ledgerBalance: 1000000.00,
+    currency: 'USD',
+    address: '3000 Sand Hill Rd, Building 4, Menlo Park, CA 94025',
+    country: 'United States',
+    verificationTier: 'Tier 3',
+    status: 'Active',
+    accountPin: '1234',
+    fourDigitCode: '9988',
+    transferCodeApproved: true,
+    createdAt: new Date('2025-01-01').toISOString()
+  },
+  {
     id: 'usr-alex-002',
     fullName: 'Alex Wright',
     email: 'alex.wright@svb.com',
@@ -351,18 +370,30 @@ function saveDB(db: DBStructure): void {
       localStorage.setItem(EXTRA_USERS_KEY, JSON.stringify(db.users));
     }
   } catch (e) {
-    console.error('Error saving local DB, attempting sanitized persistence:', e);
+    console.warn('localStorage quota reached, persisting stripped cache metadata:', e);
     try {
+      const stripImg = (val?: string) => (val && val.length > 20000 ? '' : val || '');
       const copy: DBStructure = {
         ...db,
+        users: (db.users || []).map(u => ({
+          ...u,
+          profilePicture: u.profilePicture && u.profilePicture.length > 20000 ? '' : u.profilePicture
+        })),
         verifications: (db.verifications || []).map(v => ({
           ...v,
-          documentUrl: (v.documentUrl || '').length > 100000 ? v.documentUrl.slice(0, 100000) : v.documentUrl,
-          paymentSlipUrl: (v.paymentSlipUrl || '').length > 100000 ? v.paymentSlipUrl.slice(0, 100000) : v.paymentSlipUrl,
+          documentUrl: stripImg(v.documentUrl),
+          paymentSlipUrl: stripImg(v.paymentSlipUrl),
         })),
         cryptoDeposits: (db.cryptoDeposits || []).map(d => ({
           ...d,
-          proofImage: (d.proofImage || '').length > 100000 ? d.proofImage.slice(0, 100000) : d.proofImage,
+          proofImage: d.proofImage && d.proofImage.length > 20000 ? undefined : d.proofImage,
+        })),
+        supportTickets: (db.supportTickets || []).map(t => ({
+          ...t,
+          messages: (t.messages || []).map(m => ({
+            ...m,
+            images: m.images ? m.images.filter(img => img.length <= 20000) : undefined
+          }))
         }))
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(copy));

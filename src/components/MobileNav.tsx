@@ -19,6 +19,7 @@ import {
   User as UserIcon
 } from 'lucide-react';
 import { User } from '../types';
+import { BrandCrest } from './BrandLogo';
 
 interface MobileNavProps {
   user: User | null;
@@ -105,12 +106,10 @@ export const MobileNav: React.FC<MobileNavProps> = ({
             <div>
               {/* Drawer Top Header */}
               <div className="flex items-center justify-between pb-4 border-b border-[#152538]">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-[#002b49] text-amber-400 flex items-center justify-center font-bold text-xs border border-slate-700">
-                    SVB
-                  </div>
+                <div className="flex items-center gap-2.5">
+                  <BrandCrest className="w-8 h-8 shrink-0" />
                   <div>
-                    <h3 className="text-xs font-bold text-white leading-tight">SVB Go Online</h3>
+                    <h3 className="text-xs font-bold text-white leading-tight">Silicon Valley Bank</h3>
                     <p className="text-[10px] text-slate-400">Navigation Hub</p>
                   </div>
                 </div>

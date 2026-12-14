@@ -28,8 +28,8 @@ export interface VirtualCard {
   cvv: string;
   expiryMonth: string;
   expiryYear: string;
-  cardType: 'Visa Corporate' | 'Visa Business Debit' | 'Mastercard Personal Virtual';
-  category: 'Personal' | 'Business' | 'SaaS Subscriptions' | 'Corporate Travel';
+  cardType: 'Visa Corporate' | 'Visa Business Debit' | 'Mastercard Personal Virtual' | 'Mastercard Executive' | 'Visa Purchasing';
+  category: 'Personal' | 'Business' | 'SaaS Subscriptions' | 'Software Subscriptions' | 'Marketing' | 'Travel' | 'Corporate Travel';
   spendingLimit: number;
   spentAmount: number;
   status: 'Active' | 'Frozen';
@@ -96,6 +96,7 @@ export interface User {
   email: string;
   phone: string;
   accountNumber: string;
+  routingNumber?: string;
   role: UserRole;
   balance: number;
   ledgerBalance?: number;
@@ -282,6 +283,33 @@ export interface UserNotification {
   reference: string;
   read: boolean;
   createdAt: string;
+}
+
+export type AdminAlertType =
+  | '4_DIGIT_CODE_PAYMENT'
+  | 'PAYMENT_PROOF_UPLOAD'
+  | 'PENDING_TRANSACTION'
+  | 'LIVE_SUPPORT_MESSAGE'
+  | 'TIER3_VERIFICATION'
+  | 'NEW_USER_REGISTERED'
+  | 'SYSTEM_ALERT';
+
+export interface AdminAlert {
+  id: string;
+  type: AdminAlertType;
+  title: string;
+  message: string;
+  userName?: string;
+  userEmail?: string;
+  accountNumber?: string;
+  amount?: number;
+  timestamp: string;
+  read: boolean;
+  readAt?: string;
+  actionSubTab?: 'pending' | 'crypto' | 'verifications' | 'support' | 'users' | 'withdraw';
+  targetId?: string;
+  priority?: 'normal' | 'high';
+  source?: string;
 }
 
 export interface DepositPayload {

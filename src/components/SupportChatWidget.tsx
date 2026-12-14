@@ -316,7 +316,7 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
           <div className="relative">
             <MessageSquare className="w-5 h-5 text-slate-950 transition-transform group-hover:scale-110" />
             {hasUnread && (
-              <span className="absolute -top-1 -right-1 w-3 h-3 bg-rose-500 rounded-full border-2 border-slate-950 animate-ping" />
+              <span className="absolute -top-1 -right-1 w-3 h-3 bg-rose-500 rounded-full border-2 border-slate-950" />
             )}
           </div>
           <span className="text-xs font-bold tracking-wide">Live Support</span>
@@ -354,7 +354,7 @@ export const SupportChatWidget: React.FC<SupportChatWidgetProps> = ({
                   <h3 className="text-xs font-bold text-white">
                     {activeView === 'chat' ? 'SVC Online Chat' : 'SVB Client Support Desk'}
                   </h3>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 </div>
                 <p className="text-[10px] text-slate-400">
                   {activeView === 'chat' ? 'Encrypted Banking Session • Online' : '24/7 Dedicated Client Concierge'}

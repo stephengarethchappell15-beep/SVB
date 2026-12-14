@@ -100,6 +100,22 @@
         "BTC": { "type": "string" },
         "USDT": { "type": "string" }
       }
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Real-time administrative activity and message alert",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "read": { "type": "boolean" },
+        "actionSubTab": { "type": "string" },
+        "targetId": { "type": "string" }
+      },
+      "required": ["id", "type", "title", "message", "timestamp"]
     }
   },
   "firestore": {
@@ -138,6 +154,10 @@
     "/config/{configId}": {
       "schema": "AppConfig",
       "description": "Global bank configurations"
+    },
+    "/admin_notifications/{alertId}": {
+      "schema": "AdminNotification",
+      "description": "Real-time admin notifications and alerts"
     }
   }
 }

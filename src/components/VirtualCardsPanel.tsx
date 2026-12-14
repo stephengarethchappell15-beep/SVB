@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { User, VirtualCard } from '../types';
 import { api } from '../services/api';
+import { subscribeRealtimeUpdates } from '../services/realtimeBus';
 import { 
   CreditCard, 
   Plus, 
@@ -20,6 +21,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { BackButton } from './BackButton';
+import { BrandCrest } from './BrandLogo';
 
 interface VirtualCardsPanelProps {
   user: User;
@@ -44,6 +46,7 @@ export const VirtualCardsPanel: React.FC<VirtualCardsPanelProps> = ({ user, onRe
   // 30-Second Card Issuance Processing Animation State
   const [show30sProcessingModal, setShow30sProcessingModal] = useState(false);
   const [countdownSeconds, setCountdownSeconds] = useState(30);
+  const issuingRef = useRef(false);
 
   const loadCards = async () => {
     try {
@@ -52,6 +55,7 @@ export const VirtualCardsPanel: React.FC<VirtualCardsPanelProps> = ({ user, onRe
       setCards(res.cards || []);
     } catch (err: any) {
       console.error(err);
+      setError(err?.message || 'Unable to load virtual cards.');
     } finally {
       setLoading(false);
     }
@@ -59,27 +63,34 @@ export const VirtualCardsPanel: React.FC<VirtualCardsPanelProps> = ({ user, onRe
 
   useEffect(() => {
     loadCards();
-  }, []);
+    const unsub = subscribeRealtimeUpdates((event) => {
+      if (event.type === 'USER_UPDATED' && (!event.userId || event.userId === user.id)) {
+        loadCards();
+      }
+    });
+    return () => unsub();
+  }, [user.id]);
 
   // 30-Second Countdown Timer Effect for Virtual Card Generation
   useEffect(() => {
-    let timer: NodeJS.Timeout;
-    if (show30sProcessingModal && countdownSeconds > 0) {
-      timer = setInterval(() => {
-        setCountdownSeconds(prev => prev - 1);
-      }, 1000);
-    } else if (show30sProcessingModal && countdownSeconds === 0) {
+    if (!show30sProcessingModal) return;
+    if (countdownSeconds <= 0) {
       finalizeCardIssuance();
+      return;
     }
+    const timer = setInterval(() => {
+      setCountdownSeconds(prev => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
     return () => clearInterval(timer);
   }, [show30sProcessingModal, countdownSeconds]);
 
   const handleToggleCardStatus = async (cardId: string) => {
+    setError('');
     try {
       await api.toggleVirtualCard(cardId);
-      loadCards();
+      await loadCards();
     } catch (err: any) {
-      alert(err.message || 'Failed to update card status');
+      setError(err.message || 'Failed to update card status');
     }
   };
 
@@ -87,12 +98,15 @@ export const VirtualCardsPanel: React.FC<VirtualCardsPanelProps> = ({ user, onRe
     e.preventDefault();
     setError('');
     setSuccessMsg('');
+    issuingRef.current = false;
     setShowIssueModal(false);
     setCountdownSeconds(30);
     setShow30sProcessingModal(true);
   };
 
   const finalizeCardIssuance = async () => {
+    if (issuingRef.current) return;
+    issuingRef.current = true;
     setIssuing(true);
     try {
       await api.createVirtualCard({
@@ -102,13 +116,14 @@ export const VirtualCardsPanel: React.FC<VirtualCardsPanelProps> = ({ user, onRe
       });
       setSuccessMsg(`Virtual Corporate Card issued successfully with instant active status.`);
       setShow30sProcessingModal(false);
-      loadCards();
+      await loadCards();
       onRefreshUser();
     } catch (err: any) {
       setError(err.message || 'Failed to issue virtual card.');
       setShow30sProcessingModal(false);
       setShowIssueModal(true);
     } finally {
+      issuingRef.current = false;
       setIssuing(false);
     }
   };
@@ -162,6 +177,13 @@ export const VirtualCardsPanel: React.FC<VirtualCardsPanelProps> = ({ user, onRe
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>{successMsg}</span>
+        </div>
+      )}
+
+      {error && !showIssueModal && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{error}</span>
         </div>
       )}
 
@@ -236,9 +258,7 @@ export const VirtualCardsPanel: React.FC<VirtualCardsPanelProps> = ({ user, onRe
                     {/* Card Header: SVB Branding & Card Category */}
                     <div className="flex items-start justify-between relative z-10">
                       <div className="flex items-center gap-2">
-                        <div className="w-6 h-6 rounded bg-white/10 backdrop-blur-xs border border-white/20 flex items-center justify-center font-black text-[9px] tracking-tight text-white shadow-xs">
-                          SVB
-                        </div>
+                        <BrandCrest className="w-6 h-6 shrink-0 shadow-xs" />
                         <div>
                           <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider block leading-tight text-white">
                             Silicon Valley Bank
@@ -256,7 +276,7 @@ export const VirtualCardsPanel: React.FC<VirtualCardsPanelProps> = ({ user, onRe
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-md text-[9px] font-bold flex items-center gap-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> Active
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Active
                           </span>
                         )}
                       </div>
@@ -494,10 +514,11 @@ export const VirtualCardsPanel: React.FC<VirtualCardsPanelProps> = ({ user, onRe
               <div className="pt-1 text-center">
                 <button
                   type="button"
+                  disabled={issuing}
                   onClick={finalizeCardIssuance}
-                  className="text-[11px] text-[#00a3e0] hover:text-[#002b49] font-bold underline transition-colors cursor-pointer"
+                  className="text-[11px] text-[#00a3e0] hover:text-[#002b49] font-bold underline transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  Skip timer & activate card instantly →
+                  {issuing ? 'Activating card...' : 'Skip timer & activate card instantly →'}
                 </button>
               </div>
             </div>

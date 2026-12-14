@@ -9,9 +9,10 @@ import { BackButton } from './BackButton';
 
 interface CustomerSupportPanelProps {
   user: User;
+  initialTicketId?: string | null;
 }
 
-export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user }) => {
+export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user, initialTicketId }) => {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
   const [loading, setLoading] = useState(true);
@@ -45,6 +46,13 @@ export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user
       setLoading(true);
       const res = await api.getSupportTickets();
       setTickets(res.tickets);
+      if (initialTicketId) {
+        const deepMatch = res.tickets.find(t => t.id === initialTicketId || t.ticketNumber === initialTicketId);
+        if (deepMatch) {
+          setSelectedTicket(deepMatch);
+          return;
+        }
+      }
       if (selectedTicket) {
         const updated = res.tickets.find(t => t.id === selectedTicket.id);
         if (updated) setSelectedTicket(updated);
@@ -70,6 +78,10 @@ export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user
           const sorted = [...fsTickets].sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
           setTickets(sorted);
           setSelectedTicket(prev => {
+            if (initialTicketId) {
+              const deepMatch = sorted.find(t => t.id === initialTicketId || t.ticketNumber === initialTicketId);
+              if (deepMatch) return deepMatch;
+            }
             if (!prev) return sorted[0];
             const updated = sorted.find(t => t.id === prev.id);
             return updated || prev;
@@ -80,6 +92,18 @@ export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user
 
     return () => unsub();
   }, [user.id, user.role]);
+
+  useEffect(() => {
+    if (!initialTicketId || tickets.length === 0) return;
+    const match = tickets.find(t => t.id === initialTicketId || t.ticketNumber === initialTicketId);
+    if (match) {
+      setSelectedTicket(match);
+      if (user.role === 'admin' && match.adminRead === false) {
+        api.markTicketRead(match.id, 'admin').catch(() => {});
+        setTickets(prev => prev.map(item => item.id === match.id ? { ...item, adminRead: true } : item));
+      }
+    }
+  }, [initialTicketId, tickets.length]);
 
   const handleSelectTicket = async (t: SupportTicket) => {
     setSelectedTicket(t);
@@ -107,10 +131,11 @@ export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user
       setShowCreateModal(false);
       setSubject('');
       setMessage('');
+      setError(null);
       await fetchTickets();
       setSelectedTicket(res.ticket);
     } catch (err: any) {
-      alert(err.message || 'Failed to submit ticket.');
+      setError(err.message || 'Failed to submit ticket.');
     } finally {
       setCreateLoading(false);
     }
@@ -122,12 +147,13 @@ export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user
 
     try {
       setReplyLoading(true);
+      setError(null);
       const res = await api.replySupportTicket(selectedTicket.id, replyText.trim());
       setSelectedTicket(res.ticket);
       setReplyText('');
       await fetchTickets();
     } catch (err: any) {
-      alert(err.message || 'Failed to send reply.');
+      setError(err.message || 'Failed to send reply.');
     } finally {
       setReplyLoading(false);
     }
@@ -135,11 +161,12 @@ export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user
 
   const handleUpdateStatus = async (ticketId: string, newStatus: any) => {
     try {
+      setError(null);
       const res = await api.updateTicketStatus(ticketId, newStatus);
       setSelectedTicket(res.ticket);
       await fetchTickets();
     } catch (err: any) {
-      alert(err.message || 'Failed to update status.');
+      setError(err.message || 'Failed to update status.');
     }
   };
 
@@ -227,6 +254,16 @@ export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user
         </div>
       </div>
 
+      {error && (
+        <div className="bg-rose-500/10 border border-rose-500/30 text-rose-300 px-4 py-3 rounded-2xl text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button type="button" onClick={() => setError(null)} className="text-rose-300 hover:text-white text-xs font-bold cursor-pointer">Dismiss</button>
+        </div>
+      )}
+
       {/* Main Grid: Ticket List + Message View */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         
@@ -307,7 +344,7 @@ export const CustomerSupportPanel: React.FC<CustomerSupportPanelProps> = ({ user
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {isUnread && (
-                        <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                        <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
                       )}
                       <span className={`text-xs truncate ${isUnread ? 'font-bold text-white' : 'font-semibold text-slate-100'}`}>
                         {t.subject}

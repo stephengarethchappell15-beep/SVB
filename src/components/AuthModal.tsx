@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { api } from '../services/api';
 import { User } from '../types';
 import { BankingMediaCarousel } from './BankingMediaCarousel';
+import { BrandLogo } from './BrandLogo';
 import { 
   Building2, 
   Lock, 
@@ -147,15 +148,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
             />
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/80 to-slate-950/30" />
             <div className="relative z-10 flex flex-col items-center">
-              <img src="/svb-logo.svg" alt="Silicon Valley Bank Logo" className="h-8 w-auto object-contain mb-1" />
+              <BrandLogo variant="dark" className="mb-1.5" />
               <p className="text-[11px] text-slate-300 font-semibold">Official Online Banking Portal</p>
             </div>
           </div>
 
           {/* Desktop Top Header Bar */}
-          <div className="hidden lg:flex items-center justify-between px-6 pt-6 pb-2 border-b border-slate-800/80">
+          <div className="hidden lg:flex items-center justify-between px-6 pt-6 pb-3 border-b border-slate-800/80">
             <div className="flex items-center gap-2">
-              <img src="/svb-logo.svg" alt="Silicon Valley Bank Logo" className="h-8 w-auto object-contain" />
+              <BrandLogo variant="dark" />
             </div>
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-bold text-emerald-400">
               <ShieldCheck className="w-3 h-3" /> 256-Bit SSL Encrypted

@@ -73,16 +73,24 @@ ${userName}`;
   return `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 };
 
+const triggerMailtoLink = (mailtoUrl: string): void => {
+  try {
+    const link = document.createElement('a');
+    link.href = mailtoUrl;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } catch {
+    window.location.href = mailtoUrl;
+  }
+};
+
 export const openLiveAgentEmail = (
   user?: UserEmailInfo,
   details?: VerificationDetails
 ): void => {
-  const mailtoUrl = getLiveAgentMailtoUrl(user, details);
-  try {
-    window.location.href = mailtoUrl;
-  } catch (e) {
-    window.open(mailtoUrl, '_blank');
-  }
+  triggerMailtoLink(getLiveAgentMailtoUrl(user, details));
 };
 
 export const openSupportEmail = (
@@ -90,11 +98,5 @@ export const openSupportEmail = (
   subject?: string,
   body?: string
 ): void => {
-  const mailtoUrl = getSupportContactMailtoUrl(user, subject, body);
-  try {
-    window.location.href = mailtoUrl;
-  } catch (e) {
-    window.open(mailtoUrl, '_blank');
-  }
+  triggerMailtoLink(getSupportContactMailtoUrl(user, subject, body));
 };
-

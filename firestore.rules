@@ -36,6 +36,14 @@ service cloud.firestore {
       return data.id is string && data.userId is string;
     }
 
+    function isValidAdminAlert(data) {
+      return data.id is string
+        && data.type is string
+        && data.title is string && data.title.size() <= 200
+        && data.message is string && data.message.size() <= 2000
+        && data.timestamp is string;
+    }
+
     // 1. Users collection
     match /users/{userId} {
       allow read: if true;
@@ -103,6 +111,13 @@ service cloud.firestore {
     match /config/{configId} {
       allow read: if true;
       allow write: if true;
+    }
+
+    // 11. Real-Time Admin Notifications & Activity Alerts
+    match /admin_notifications/{alertId} {
+      allow read: if true;
+      allow create, update: if isValidAdminAlert(request.resource.data);
+      allow delete: if false;
     }
   }
 }

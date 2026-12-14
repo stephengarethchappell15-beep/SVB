@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { BankingMediaCarousel } from './BankingMediaCarousel';
+import { BrandCrest } from './BrandLogo';
 import { 
   Building2, 
   ShieldCheck, 
@@ -70,11 +71,11 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenAuth }) => {
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.5 }}
-              className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-slate-900/90 border border-cyan-500/30 text-cyan-400 text-xs font-bold tracking-wide shadow-lg shadow-cyan-500/10"
+              className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-slate-900/90 border border-cyan-500/30 text-cyan-300 text-xs font-bold tracking-wide shadow-lg shadow-cyan-500/10"
             >
-              <Building2 className="w-4 h-4 text-cyan-400" />
+              <BrandCrest className="w-4 h-4 shrink-0" />
               <span>Silicon Valley Bank Next-Gen Digital Banking</span>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             </motion.div>
 
             <motion.h1 
@@ -125,8 +126,8 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenAuth }) => {
             
             {/* Background SVG Connection Lines */}
             <svg className="absolute inset-0 w-full h-full pointer-events-none z-0 hidden md:block" viewBox="0 0 1000 600" fill="none">
-              <path d="M 180 150 Q 320 180 500 240" stroke="url(#cyan-gradient)" strokeWidth="2" strokeDasharray="6 6" className="animate-pulse" />
-              <path d="M 820 150 Q 680 180 500 240" stroke="url(#cyan-gradient)" strokeWidth="2" strokeDasharray="6 6" className="animate-pulse" />
+              <path d="M 180 150 Q 320 180 500 240" stroke="url(#cyan-gradient)" strokeWidth="2" strokeDasharray="6 6" />
+              <path d="M 820 150 Q 680 180 500 240" stroke="url(#cyan-gradient)" strokeWidth="2" strokeDasharray="6 6" />
               <path d="M 120 320 Q 300 320 500 340" stroke="url(#cyan-gradient)" strokeWidth="2" strokeDasharray="4 4" />
               <path d="M 880 320 Q 700 320 500 340" stroke="url(#cyan-gradient)" strokeWidth="2" strokeDasharray="4 4" />
               <path d="M 220 480 Q 340 440 500 420" stroke="url(#cyan-gradient)" strokeWidth="2" strokeDasharray="6 6" />
@@ -206,15 +207,13 @@ export const Homepage: React.FC<HomepageProps> = ({ onOpenAuth }) => {
                   {/* App Header Bar */}
                   <div className="bg-slate-900/90 rounded-2xl p-3 border border-slate-800 flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-400">
-                        <Building2 className="w-4 h-4" />
-                      </div>
+                      <BrandCrest className="w-7 h-7 shrink-0" />
                       <div>
                         <p className="text-[11px] font-black text-white leading-none">SVB Core</p>
                         <p className="text-[9px] text-emerald-400 font-medium">Secured Node Active</p>
                       </div>
                     </div>
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   </div>
 
                   {/* Account Balance Visual */}

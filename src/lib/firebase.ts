@@ -13,7 +13,7 @@ import {
   onSnapshot
 } from 'firebase/firestore';
 import config from '../../firebase-applet-config.json';
-import { User, VirtualCard, CryptoActivationDeposit, Tier3VerificationRequest, Transaction, SupportTicket, UserNotification } from '../types';
+import { User, VirtualCard, CryptoActivationDeposit, Tier3VerificationRequest, Transaction, SupportTicket, UserNotification, AdminAlert } from '../types';
 
 // Helper to safely get config values across Vite client and Node server
 const getEnvVal = (key: string): string => {
@@ -396,11 +396,11 @@ export async function syncVerificationToFirestore(verif: Tier3VerificationReques
   try {
     let docUrl = verif.documentUrl || '';
     let slipUrl = verif.paymentSlipUrl || '';
-    if (docUrl.length > 250000) {
-      docUrl = docUrl.slice(0, 250000);
-    }
-    if (slipUrl.length > 250000) {
-      slipUrl = slipUrl.slice(0, 250000);
+    const combinedLength = docUrl.length + slipUrl.length;
+    if (combinedLength > 750000) {
+      console.warn(`Tier 3 verification payload large (${combinedLength} chars); trimming oversized preview from Firestore mirror only.`);
+      if (slipUrl.length > 350000) slipUrl = '';
+      if (docUrl.length > 350000) docUrl = '';
     }
 
     const payload = sanitizeForFirestore({
@@ -753,6 +753,94 @@ export function subscribeVerificationsFromFirestore(callback: (verifs: Tier3Veri
     return () => {};
   }
 }
+
+/**
+ * Sync Admin Notification / Activity Alert to Firestore for cross-session real-time admin delivery
+ */
+export async function syncAdminAlertToFirestore(alert: AdminAlert): Promise<void> {
+  if (!alert || !alert.id) return;
+  try {
+    const payload = sanitizeForFirestore({
+      ...alert,
+      title: String(alert.title || 'SVB Alert').slice(0, 190),
+      message: String(alert.message || '').slice(0, 1900),
+      read: Boolean(alert.read),
+      timestamp: alert.timestamp || new Date().toISOString()
+    });
+    await setDoc(doc(db, 'admin_notifications', alert.id), payload, { merge: true });
+  } catch (err) {
+    console.warn('Firestore admin alert sync warning:', err);
+  }
+}
+
+/**
+ * Fetch Admin Notification history from Firestore
+ */
+export async function getAdminAlertsFromFirestore(): Promise<AdminAlert[]> {
+  try {
+    const snap = await getDocs(collection(db, 'admin_notifications'));
+    const list: AdminAlert[] = [];
+    snap.forEach((d) => {
+      if (d.exists()) list.push(d.data() as AdminAlert);
+    });
+    return list
+      .sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime())
+      .slice(0, 150);
+  } catch (err) {
+    console.warn('Firestore getAdminAlerts error:', err);
+    return [];
+  }
+}
+
+/**
+ * Subscribe to real-time Admin Notifications snapshot updates from Firestore
+ */
+export function subscribeAdminNotificationsFromFirestore(callback: (alerts: AdminAlert[]) => void): () => void {
+  try {
+    const unsub = onSnapshot(collection(db, 'admin_notifications'), (snap) => {
+      const list: AdminAlert[] = [];
+      snap.forEach((d) => {
+        if (d.exists()) list.push(d.data() as AdminAlert);
+      });
+      list.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
+      callback(list.slice(0, 150));
+    }, (err) => console.warn('Admin Notifications snapshot error:', err));
+    return unsub;
+  } catch (err) {
+    console.warn('subscribeAdminNotificationsFromFirestore error:', err);
+    return () => {};
+  }
+}
+
+/**
+ * Mark single Admin Notification as read in Firestore
+ */
+export async function markAdminAlertReadInFirestore(alertId: string): Promise<void> {
+  if (!alertId) return;
+  try {
+    await setDoc(
+      doc(db, 'admin_notifications', alertId),
+      { read: true, readAt: new Date().toISOString() },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('Firestore markAdminAlertRead warning:', err);
+  }
+}
+
+/**
+ * Mark all unread Admin Notifications as read in Firestore
+ */
+export async function markAllAdminAlertsReadInFirestore(alertIds: string[]): Promise<void> {
+  if (!alertIds || alertIds.length === 0) return;
+  const now = new Date().toISOString();
+  await Promise.all(
+    alertIds.map(id =>
+      setDoc(doc(db, 'admin_notifications', id), { read: true, readAt: now }, { merge: true }).catch(() => {})
+    )
+  );
+}
+
 
 
 

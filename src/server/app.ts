@@ -216,13 +216,14 @@ app.post('/api/user/withdraw', async (req, res) => {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   try {
-    const { bankName, routingNumber, accountNumber, accountHolderName, amount, note } = req.body;
+    const { bankName, routingNumber, accountNumber, accountHolderName, amount, fourDigitCode, note } = req.body;
     const result = dbManager.createWithdrawal(user, {
       bankName,
       routingNumber,
       accountNumber,
       accountHolderName,
       amount: Number(amount),
+      fourDigitCode,
       note
     });
     res.json({
@@ -239,7 +240,7 @@ app.post('/api/user/withdraw', async (req, res) => {
 app.get('/api/user/cards', async (req, res) => {
   const user = await getAuthUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
-  const cards = dbManager.getUserVirtualCards(user.id);
+  const cards = await dbManager.getUserVirtualCardsAsync(user.id);
   res.json({ cards });
 });
 
@@ -247,7 +248,7 @@ app.post('/api/user/cards', async (req, res) => {
   const user = await getAuthUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
   try {
-    const card = dbManager.createVirtualCard(user.id, req.body);
+    const card = await dbManager.createVirtualCardAsync(user.id, req.body || {});
     res.status(201).json({ card });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to issue virtual card.' });
@@ -258,7 +259,7 @@ app.patch('/api/user/cards/:cardId/toggle', async (req, res) => {
   const user = await getAuthUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
   try {
-    const card = dbManager.toggleVirtualCardStatus(user.id, req.params.cardId);
+    const card = await dbManager.toggleVirtualCardStatusAsync(user.id, req.params.cardId);
     res.json({ card });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to toggle card status.' });
@@ -328,11 +329,11 @@ app.post('/api/support/tickets', async (req, res) => {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   try {
-    const { subject, category, priority, message } = req.body;
+    const { subject, category, priority, message, images } = req.body;
     if (!subject || !message) {
       return res.status(400).json({ error: 'Subject and message are required.' });
     }
-    const ticket = dbManager.createSupportTicket(user, { subject, category, priority, message });
+    const ticket = dbManager.createSupportTicket(user, { subject, category, priority, message, images });
     res.status(201).json({ ticket });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to create support ticket.' });
@@ -459,8 +460,8 @@ app.post('/api/user/verification', async (req, res) => {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   try {
-    const verif = dbManager.submitVerification(user, req.body);
-    res.status(201).json({ verification: verif });
+    const result = await dbManager.submitVerificationAsync(user, req.body || {});
+    res.status(201).json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to submit verification.' });
   }
@@ -571,7 +572,8 @@ app.get('/api/admin/users', async (req, res) => {
   if (!user || user.role !== 'admin') {
     return res.status(403).json({ error: 'Access denied. SVB Review privilege required.' });
   }
-  const users = await dbManager.searchUsersAsync('');
+  const query = (req.query.q as string) || '';
+  const users = await dbManager.searchUsersAsync(query);
   res.json({ users });
 });
 
@@ -918,6 +920,49 @@ app.post('/api/admin/users/:userId/notify', async (req, res) => {
     res.json({ notification });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to send notification.' });
+  }
+});
+
+// Admin: Get Real-Time Notifications & Activity History
+app.get('/api/admin/alerts', async (req, res) => {
+  const user = await getAuthUser(req);
+  if (!user || user.role !== 'admin') {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
+  try {
+    const limit = Math.min(Number(req.query.limit) || 100, 200);
+    const alerts = await dbManager.getAdminAlertsAsync(limit);
+    res.json({ alerts });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to load admin notifications.' });
+  }
+});
+
+// Admin: Mark Single Notification as Read
+app.post('/api/admin/alerts/:id/read', async (req, res) => {
+  const user = await getAuthUser(req);
+  if (!user || user.role !== 'admin') {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
+  try {
+    const alert = await dbManager.markAdminAlertReadAsync(req.params.id);
+    res.json({ success: true, alert });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to mark notification read.' });
+  }
+});
+
+// Admin: Mark All Notifications as Read
+app.post('/api/admin/alerts/read-all', async (req, res) => {
+  const user = await getAuthUser(req);
+  if (!user || user.role !== 'admin') {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
+  try {
+    const alerts = await dbManager.markAllAdminAlertsReadAsync();
+    res.json({ success: true, alerts });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to mark notifications read.' });
   }
 });
 

@@ -56,6 +56,7 @@ interface NavigationContextType {
   activeTab: MainTabType;
   currentSubTab?: string;
   currentTitle: string;
+  currentData?: any;
   historyStack: NavigationState[];
   canGoBack: boolean;
   previousState: NavigationState | null;
@@ -138,11 +139,20 @@ export const NavigationProvider: React.FC<{ children: ReactNode; user?: User | n
 
     setHistoryStack(prev => {
       const current = prev[prev.length - 1];
-      if (current && current.tab === tab && current.subTab === options?.subTab && !options?.replace) {
+      if (
+        current &&
+        current.tab === tab &&
+        current.subTab === options?.subTab &&
+        options?.data === undefined &&
+        !options?.replace
+      ) {
         return prev;
       }
 
-      if (options?.replace) {
+      if (
+        options?.replace ||
+        (current && current.tab === tab && current.subTab === options?.subTab && options?.data !== undefined)
+      ) {
         const updated = [...prev];
         updated[updated.length - 1] = newState;
         try {
@@ -237,6 +247,7 @@ export const NavigationProvider: React.FC<{ children: ReactNode; user?: User | n
         activeTab: currentState.tab,
         currentSubTab: currentState.subTab,
         currentTitle: currentState.title,
+        currentData: currentState.data,
         historyStack,
         canGoBack,
         previousState,

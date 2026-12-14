@@ -16,6 +16,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { useNavigation } from '../context/NavigationContext';
+import { BrandCrest } from './BrandLogo';
 
 interface ReceiptModalProps {
   transaction: Transaction | null;
@@ -24,8 +25,6 @@ interface ReceiptModalProps {
 
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose }) => {
   const { goBack, previousState, canGoBack, activeTab, navigateTo } = useNavigation();
-
-  if (!transaction) return null;
 
   const backDestinationText = useMemo(() => {
     if (activeTab === 'send' || activeTab === 'withdraw') return 'Dashboard';
@@ -59,6 +58,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
   };
 
   useEffect(() => {
+    if (!transaction) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         handleBack();
@@ -66,7 +66,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleBack]);
+  }, [transaction, activeTab, canGoBack, previousState]);
+
+  if (!transaction) return null;
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -80,7 +82,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
       case 'Pending':
         return (
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 text-xs font-bold">
-            <Clock className="w-3.5 h-3.5 animate-pulse" />
+            <Clock className="w-3.5 h-3.5" />
             <span>Transaction Pending</span>
           </div>
         );
@@ -187,19 +189,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ transaction, onClose
         <div id="printable-receipt-container" className="p-6 sm:p-8 bg-slate-950 text-slate-100 space-y-6 relative overflow-hidden">
           
           {/* Subtle Bank Watermark Overlay Pattern */}
-          <div className="absolute inset-0 opacity-[0.03] pointer-events-none grid grid-cols-3 gap-8 p-6 select-none no-print">
+          <div className="absolute inset-0 opacity-[0.04] pointer-events-none grid grid-cols-3 gap-8 p-6 select-none no-print">
             {[...Array(12)].map((_, i) => (
               <div key={i} className="flex flex-col items-center justify-center transform -rotate-12">
-                <Building2 className="w-16 h-16 text-emerald-400" />
-                <span className="font-extrabold text-[10px] tracking-widest text-emerald-400">SVB BANK</span>
+                <BrandCrest className="w-14 h-14" />
+                <span className="font-extrabold text-[10px] tracking-widest text-cyan-400 mt-1">SILICON VALLEY BANK</span>
               </div>
             ))}
           </div>
 
           {/* Header Branding */}
           <div className="text-center pb-6 border-b border-slate-800 space-y-2 relative z-10">
-            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-500/20 to-teal-500/10 border border-emerald-500/30 text-emerald-400 mb-1 shadow-md shadow-emerald-500/10">
-              <Building2 className="w-7 h-7" />
+            <div className="inline-flex items-center justify-center mb-1">
+              <BrandCrest className="w-14 h-14 shadow-md" />
             </div>
             <h2 className="font-extrabold text-white text-2xl tracking-tight print-dark-text">Silicon Valley Bank</h2>
             <p className="text-[11px] font-semibold text-emerald-400 tracking-wider uppercase">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { User, Transaction, AuditLog, DepositPayload, CryptoActivationDeposit, Tier3VerificationRequest, isStatusPending, isStatusApproved, isStatusRejected, isDepositTransaction } from '../types';
 import { api } from '../services/api';
 import { AdminDepositPanel } from './AdminDepositPanel';
@@ -17,7 +17,9 @@ import {
   AdminAlert, 
   subscribeAdminAlerts, 
   playAdminAlertChime, 
-  requestAdminNotificationPermission 
+  requestAdminNotificationPermission,
+  isAdminAlertMuted,
+  setAdminAlertMuted
 } from '../services/adminAlerts';
 import { ShieldAlert, Users, Sparkles, FileText, Headphones, Search, UserCheck, Shield, DollarSign, ArrowUpRight, CheckCircle2, XCircle, Clock, Key, ArrowDownRight, Ban, ShieldCheck, UserPlus, X, Plus, Bell, Volume2, VolumeX, Radio, Zap, Check, AlertCircle } from 'lucide-react';
 import { BackButton } from './BackButton';
@@ -26,11 +28,27 @@ import { useNavigation } from '../context/NavigationContext';
 interface AdminPanelProps {
   adminUser: User;
   onDepositSuccess: (updatedUser: User, transaction: Transaction) => void;
+  adminAlerts?: AdminAlert[];
+  unreadMessagesCount?: number;
+  soundMuted?: boolean;
+  onToggleMute?: () => void;
+  onOpenNotificationsCenter?: () => void;
+  onSelectAdminAlert?: (alert: AdminAlert) => void;
 }
 
-export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSuccess }) => {
-  const { currentSubTab, setSubTab: navSetSubTab } = useNavigation();
+export const AdminPanel: React.FC<AdminPanelProps> = ({
+  adminUser,
+  onDepositSuccess,
+  adminAlerts: propAdminAlerts,
+  unreadMessagesCount = 0,
+  soundMuted: propSoundMuted,
+  onToggleMute,
+  onOpenNotificationsCenter,
+  onSelectAdminAlert
+}) => {
+  const { currentSubTab, currentData, setSubTab: navSetSubTab } = useNavigation();
   const [subTab, setSubTabState] = useState<'pending' | 'users' | 'funding' | 'crypto' | 'withdraw' | 'audit' | 'support' | 'verifications'>('pending');
+  const [selectedSupportTicketId, setSelectedSupportTicketId] = useState<string | null>(null);
 
   const setSubTab = (newTab: 'pending' | 'users' | 'funding' | 'crypto' | 'withdraw' | 'audit' | 'support' | 'verifications') => {
     setSubTabState(newTab);
@@ -42,10 +60,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
       setSubTabState(currentSubTab as any);
     }
   }, [currentSubTab]);
-  const [users, setUsers] = useState<User[]>([]);
+
+  useEffect(() => {
+    if (currentData && (currentData.ticketId || currentData.targetId)) {
+      setSelectedSupportTicketId(currentData.ticketId || currentData.targetId);
+    }
+  }, [currentData]);
+  const [allUsers, setAllUsers] = useState<User[]>(() => dbStore.getUsers());
   const [searchQuery, setSearchQuery] = useState('');
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [selectedUserForDeposit, setSelectedUserForDeposit] = useState<User | null>(null);
+  const isFirstSearchMount = useRef(true);
 
   // Create User Account Modal State
   const [showCreateUserModal, setShowCreateUserModal] = useState(false);
@@ -199,13 +224,80 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
   // Real-Time Admin Alerts & Sound State
   const [liveAlerts, setLiveAlerts] = useState<AdminAlert[]>([]);
-  const [soundMuted, setSoundMuted] = useState(false);
+  const [localSoundMuted, setLocalSoundMuted] = useState(() => isAdminAlertMuted());
+  const effectiveMuted = typeof propSoundMuted === 'boolean' ? propSoundMuted : localSoundMuted;
+  const effectiveAlerts = propAdminAlerts && propAdminAlerts.length > 0 ? propAdminAlerts : liveAlerts;
+  const unreadAlertsCount = effectiveAlerts.filter(a => !a.read).length;
+
+  const handleMuteToggle = () => {
+    if (onToggleMute) {
+      onToggleMute();
+    } else {
+      const next = !localSoundMuted;
+      setLocalSoundMuted(next);
+      setAdminAlertMuted(next);
+      if (!next) playAdminAlertChime(true);
+    }
+  };
+
+  const mergeUsersIntoMaster = (incoming: User[]) => {
+    if (!incoming || incoming.length === 0) return;
+    setAllUsers(prev => {
+      const map = new Map<string, User>();
+      prev.forEach(u => {
+        if (u && (u.email || u.id)) {
+          map.set((u.email || u.id).trim().toLowerCase(), u);
+        }
+      });
+      incoming.forEach(u => {
+        if (u && (u.email || u.id)) {
+          const key = (u.email || u.id).trim().toLowerCase();
+          const existing = map.get(key);
+          map.set(key, existing ? { ...existing, ...u } : u);
+        }
+      });
+      return Array.from(map.values()).sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    });
+  };
+
+  const setUsers = (updater: User[] | ((prev: User[]) => User[])) => {
+    if (typeof updater === 'function') {
+      setAllUsers(updater);
+    } else {
+      mergeUsersIntoMaster(updater);
+    }
+  };
+
+  const users = useMemo(() => {
+    const rawQ = searchQuery.trim().toLowerCase();
+    if (!rawQ) return allUsers;
+    const cleanQ = rawQ.replace(/[^a-z0-9]/g, '');
+    return allUsers.filter(u => {
+      if (!u) return false;
+      const email = (u.email || '').toLowerCase();
+      const name = (u.fullName || '').toLowerCase();
+      const id = (u.id || '').toLowerCase();
+      const rawAcc = (u.accountNumber || '').toLowerCase();
+      const accClean = rawAcc.replace(/[^a-z0-9]/g, '');
+      const phone = (u.phone || '').toLowerCase();
+      const phoneClean = phone.replace(/[^a-z0-9]/g, '');
+      return (
+        email.includes(rawQ) ||
+        name.includes(rawQ) ||
+        id.includes(rawQ) ||
+        rawAcc.includes(rawQ) ||
+        phone.includes(rawQ) ||
+        (cleanQ.length > 0 && accClean.includes(cleanQ)) ||
+        (cleanQ.length > 0 && phoneClean.includes(cleanQ))
+      );
+    });
+  }, [allUsers, searchQuery]);
 
   const fetchUsers = async (query = '') => {
     try {
       setLoadingUsers(true);
       const res = await api.searchUsers(query);
-      setUsers(res.users);
+      mergeUsersIntoMaster(res.users || []);
     } catch (err: any) {
       console.error(err);
     } finally {
@@ -250,17 +342,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
   };
 
   useEffect(() => {
-    fetchUsers(searchQuery);
+    fetchUsers('');
     fetchSysTxns();
     fetchCryptoDeposits();
     fetchVerifications();
     requestAdminNotificationPermission();
 
-    // 1. Subscribe to Live Firestore Users
+    // 1. Subscribe to Live Firestore Users (merge without wiping server-only users or active search)
     const unsubUsers = subscribeAllUsersFromFirestore((liveUsers) => {
       if (liveUsers && liveUsers.length > 0) {
         liveUsers.forEach(u => dbStore.saveUser(u));
-        setUsers(liveUsers);
+        mergeUsersIntoMaster(liveUsers);
       }
     });
 
@@ -414,12 +506,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
       unsubTxns();
       unsubAlerts();
     };
+  }, []);
+
+  useEffect(() => {
+    if (isFirstSearchMount.current) {
+      isFirstSearchMount.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      fetchUsers(searchQuery);
+    }, 200);
+    return () => clearTimeout(timer);
   }, [searchQuery]);
 
   useEffect(() => {
     if (subTab === 'pending' || subTab === 'withdraw') fetchSysTxns();
     if (subTab === 'crypto') fetchCryptoDeposits();
     if (subTab === 'verifications') fetchVerifications();
+    if (subTab === 'users') fetchUsers(searchQuery);
   }, [subTab]);
 
   const handleApproveVerif = async (verifId: string) => {
@@ -427,11 +531,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
     const target = verifications.find(v => v.id === verifId);
     if (target && isStatusApproved(target.status)) {
-      alert('This Tier 3 verification has already been approved.');
+      setActionCompleteMsg({ id: verifId, text: 'This Tier 3 verification has already been approved.', type: 'error' });
       return;
     }
     if (target && isStatusRejected(target.status)) {
-      alert('This Tier 3 verification has already been rejected.');
+      setActionCompleteMsg({ id: verifId, text: 'This Tier 3 verification has already been rejected.', type: 'error' });
       return;
     }
 
@@ -504,9 +608,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
     try {
       await api.toggleRole(userId, nextRole);
+      setActionCompleteMsg({
+        id: `role-${userId}`,
+        text: `Role updated to ${nextRole === 'admin' ? 'SVB Review' : 'User'}.`,
+        type: 'success'
+      });
       fetchUsers(searchQuery);
     } catch (err: any) {
       console.error('Failed to update role:', err);
+      setActionCompleteMsg({
+        id: `role-${userId}`,
+        text: err?.message || 'Failed to update user role.',
+        type: 'error'
+      });
     }
   };
 
@@ -515,11 +629,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
     const target = cryptoDeposits.find(d => d.id === depId);
     if (target && isStatusApproved(target.status)) {
-      alert('This crypto deposit has already been approved.');
+      setActionCompleteMsg({ id: depId, text: 'This crypto deposit has already been approved.', type: 'error' });
       return;
     }
     if (target && isStatusRejected(target.status)) {
-      alert('This crypto deposit has already been rejected.');
+      setActionCompleteMsg({ id: depId, text: 'This crypto deposit has already been rejected.', type: 'error' });
       return;
     }
 
@@ -542,7 +656,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
         fetchUsers(searchQuery)
       ]);
     } catch (err: any) {
-      alert(err.message || 'Approval failed');
+      setActionCompleteMsg({ id: depId, text: err?.message || 'Crypto activation approval failed.', type: 'error' });
       await fetchCryptoDeposits();
     } finally {
       setProcessingIds(prev => {
@@ -558,7 +672,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
     const target = cryptoDeposits.find(d => d.id === depId);
     if (target && (isStatusApproved(target.status) || isStatusRejected(target.status))) {
-      alert('This deposit has already been processed.');
+      setActionCompleteMsg({ id: depId, text: 'This deposit has already been processed.', type: 'error' });
       return;
     }
 
@@ -579,7 +693,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
         fetchSysTxns()
       ]);
     } catch (err: any) {
-      alert(err.message || 'Rejection failed');
+      setActionCompleteMsg({ id: depId, text: err?.message || 'Crypto activation rejection failed.', type: 'error' });
       await fetchCryptoDeposits();
     } finally {
       setProcessingIds(prev => {
@@ -620,11 +734,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
     const txn = sysTxns.find(t => t.id === txnId || (t.reference && t.reference === txnId));
     if (txn && isStatusApproved(txn.status)) {
-      alert('This transaction has already been approved.');
+      setActionCompleteMsg({ id: txnId, text: 'This transaction has already been approved.', type: 'error' });
       return;
     }
     if (txn && isStatusRejected(txn.status)) {
-      alert('This transaction has already been rejected/cancelled.');
+      setActionCompleteMsg({ id: txnId, text: 'This transaction has already been rejected/cancelled.', type: 'error' });
       return;
     }
 
@@ -672,11 +786,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
     
     const txn = sysTxns.find(t => t.id === txnId || (t.reference && t.reference === txnId));
     if (txn && isStatusApproved(txn.status)) {
-      alert('This transaction has already been approved and cannot be cancelled.');
+      setActionCompleteMsg({ id: txnId, text: 'This transaction has already been approved and cannot be cancelled.', type: 'error' });
       return;
     }
     if (txn && isStatusRejected(txn.status)) {
-      alert('This transaction has already been cancelled.');
+      setActionCompleteMsg({ id: txnId, text: 'This transaction has already been cancelled.', type: 'error' });
       return;
     }
 
@@ -739,11 +853,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
     const txn = sysTxns.find(t => t.id === txnId || (t.reference && t.reference === txnId));
     if (txn && isStatusApproved(txn.status)) {
-      alert('This transaction has already been approved and cannot be rejected.');
+      setActionCompleteMsg({ id: txnId, text: 'This transaction has already been approved and cannot be rejected.', type: 'error' });
       return;
     }
     if (txn && isStatusRejected(txn.status)) {
-      alert('This transaction has already been rejected/cancelled.');
+      setActionCompleteMsg({ id: txnId, text: 'This transaction has already been rejected/cancelled.', type: 'error' });
       return;
     }
 
@@ -814,6 +928,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
       await fetchUsers(searchQuery);
     } catch (err: any) {
       console.error('Regeneration failed:', err);
+      setActionCompleteMsg({
+        id: `code-${userId}`,
+        text: err?.message || 'Failed to regenerate 4-digit security code.',
+        type: 'error'
+      });
     }
   };
 
@@ -829,6 +948,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
       await fetchUsers(searchQuery);
     } catch (err: any) {
       console.error('Revocation failed:', err);
+      setActionCompleteMsg({
+        id: `revoke-${userId}`,
+        text: err?.message || 'Failed to revoke 4-digit security code.',
+        type: 'error'
+      });
     }
   };
 
@@ -856,7 +980,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
                 </span>
                 {/* Real-time sync badge */}
                 <span className="inline-flex items-center gap-1.5 bg-emerald-500/10 text-emerald-400 text-[10px] font-bold px-2.5 py-0.5 rounded-full border border-emerald-500/30">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   <span>Real-Time Sync Active</span>
                 </span>
               </div>
@@ -866,28 +990,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenNotificationsCenter && (
+              <button
+                type="button"
+                onClick={onOpenNotificationsCenter}
+                className="relative px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-200 hover:text-white hover:border-amber-500/40 transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <Bell className="w-4 h-4 text-amber-400" />
+                <span>Alert History</span>
+                {unreadAlertsCount > 0 && (
+                  <span className="bg-amber-500 text-slate-950 font-extrabold text-[10px] px-1.5 py-0.5 rounded-full tabular-nums">
+                    {unreadAlertsCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             {/* Audio Alert Chime Toggle */}
             <button
-              onClick={() => {
-                setSoundMuted(!soundMuted);
-                if (soundMuted) playAdminAlertChime();
-              }}
-              title={soundMuted ? 'Unmute Audio Alert Chime' : 'Mute Audio Alert Chime'}
-              className={`p-2 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 ${
-                soundMuted 
+              type="button"
+              onClick={handleMuteToggle}
+              title={effectiveMuted ? 'Unmute Audio Alert Chime' : 'Mute Audio Alert Chime'}
+              className={`p-2 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                effectiveMuted 
                   ? 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white' 
                   : 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20'
               }`}
             >
-              {soundMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              <span className="hidden sm:inline">{soundMuted ? 'Muted' : 'Chime On'}</span>
+              {effectiveMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              <span className="hidden sm:inline">{effectiveMuted ? 'Muted' : 'Chime On'}</span>
             </button>
 
             {/* Test Sound Chime */}
             <button
-              onClick={() => playAdminAlertChime()}
-              className="px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-300 hover:text-white hover:border-slate-600 transition-all flex items-center gap-1"
+              type="button"
+              onClick={() => playAdminAlertChime(true)}
+              className="px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-300 hover:text-white hover:border-slate-600 transition-all flex items-center gap-1 cursor-pointer"
               title="Test Instant Audio Alert"
             >
               <Zap className="w-3.5 h-3.5 text-amber-400" />
@@ -897,46 +1036,67 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
         </div>
 
         {/* Real-Time Live Alert Banner / Toast */}
-        {liveAlerts.length > 0 && (
-          <div className="mt-4 bg-gradient-to-r from-amber-950/80 via-slate-900 to-slate-950 border border-amber-500/50 rounded-2xl p-4 shadow-2xl relative overflow-hidden animate-pulse-subtle">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <div className="p-2.5 bg-amber-500/20 rounded-xl text-amber-400 shrink-0 border border-amber-500/30">
-                  <Bell className="w-5 h-5 animate-bounce" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-black uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/30">
-                      ⚡ Instant Admin Alert
-                    </span>
-                    <span className="text-[10px] text-slate-400">
-                      {new Date(liveAlerts[0].timestamp).toLocaleTimeString()}
-                    </span>
+        {effectiveAlerts.filter(a => !a.read).length > 0 && (
+          <div className="mt-4 bg-gradient-to-r from-amber-950/80 via-slate-900 to-slate-950 border border-amber-500/50 rounded-2xl p-4 shadow-2xl relative overflow-hidden">
+            {(() => {
+              const latestUnread = effectiveAlerts.find(a => !a.read) || effectiveAlerts[0];
+              if (!latestUnread) return null;
+              return (
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="p-2.5 bg-amber-500/20 rounded-xl text-amber-400 shrink-0 border border-amber-500/30">
+                      <Bell className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-black uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/30">
+                          Instant Admin Alert
+                        </span>
+                        <span className="text-[10px] text-slate-400 tabular-nums">
+                          {new Date(latestUnread.timestamp).toLocaleTimeString()}
+                        </span>
+                        {unreadAlertsCount > 1 && (
+                          <span className="text-[10px] text-amber-300 font-semibold tabular-nums">
+                            +{unreadAlertsCount - 1} more unread
+                          </span>
+                        )}
+                      </div>
+                      <h4 className="text-sm font-bold text-white mt-1">{latestUnread.title}</h4>
+                      <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">{latestUnread.message}</p>
+                    </div>
                   </div>
-                  <h4 className="text-sm font-bold text-white mt-1">{liveAlerts[0].title}</h4>
-                  <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">{liveAlerts[0].message}</p>
-                </div>
-              </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {liveAlerts[0].actionSubTab && (
-                  <button
-                    onClick={() => setSubTab(liveAlerts[0].actionSubTab!)}
-                    className="px-3 py-1.5 bg-amber-500 text-slate-950 rounded-xl text-xs font-black hover:bg-amber-400 transition-all shadow-md flex items-center gap-1"
-                  >
-                    <span>Review Now</span>
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <button
-                  onClick={() => setLiveAlerts([])}
-                  className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-all"
-                  title="Dismiss Alerts"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onSelectAdminAlert) {
+                          onSelectAdminAlert(latestUnread);
+                        } else {
+                          if (latestUnread.targetId && latestUnread.type === 'LIVE_SUPPORT_MESSAGE') {
+                            setSelectedSupportTicketId(latestUnread.targetId);
+                          }
+                          if (latestUnread.actionSubTab) setSubTab(latestUnread.actionSubTab);
+                        }
+                      }}
+                      className="px-3 py-1.5 bg-amber-500 text-slate-950 rounded-xl text-xs font-black hover:bg-amber-400 transition-all shadow-md flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Open Now</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                    {onOpenNotificationsCenter && (
+                      <button
+                        type="button"
+                        onClick={onOpenNotificationsCenter}
+                        className="px-2.5 py-1.5 bg-slate-800 text-slate-200 rounded-xl text-xs font-semibold hover:bg-slate-700 transition-all cursor-pointer"
+                      >
+                        History
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -951,7 +1111,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
               <Clock className="w-3.5 h-3.5" />
               <span>Pending Queue</span>
               {sysTxns.filter(t => isStatusPending(t.status)).length > 0 && (
-                <span className="bg-rose-500 text-white font-extrabold text-[10px] px-1.5 py-0.2 rounded-full animate-pulse ml-0.5">
+                <span className="bg-rose-500 text-white font-extrabold text-[10px] px-1.5 py-0.2 rounded-full ml-0.5 tabular-nums">
                   {sysTxns.filter(t => isStatusPending(t.status)).length}
                 </span>
               )}
@@ -986,7 +1146,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
               <Key className="w-3.5 h-3.5" />
               <span>Crypto 4-Digit Approvals</span>
               {cryptoDeposits.filter(d => isStatusPending(d.status)).length > 0 && (
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
               )}
             </button>
 
@@ -999,7 +1159,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Tier 3 Identity Reviews</span>
               {verifications.filter(v => isStatusPending(v.status)).length > 0 && (
-                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-cyan-400" />
               )}
             </button>
 
@@ -1025,42 +1185,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
             <button
               onClick={() => setSubTab('support')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                 subTab === 'support' ? 'bg-amber-500 text-slate-950 shadow-md font-bold' : 'text-slate-400 hover:text-white'
               }`}
             >
               <Headphones className="w-3.5 h-3.5" />
               <span>Support Helpdesk</span>
+              {unreadMessagesCount > 0 && (
+                <span className="bg-cyan-500 text-slate-950 font-extrabold text-[10px] px-1.5 py-0.2 rounded-full tabular-nums">
+                  {unreadMessagesCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
 
+      {actionCompleteMsg && (
+        <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+          actionCompleteMsg.type === 'success'
+            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+            : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+        }`}>
+          <div className="flex items-center gap-2.5">
+            {actionCompleteMsg.type === 'success' ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
+            )}
+            <span className="text-xs font-semibold">{actionCompleteMsg.text}</span>
+          </div>
+          <button
+            onClick={() => setActionCompleteMsg(null)}
+            className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            title="Dismiss"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Sub-Tab 0: Pending Transactions SVB Review Queue */}
       {subTab === 'pending' && (
         <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-5">
-          {actionCompleteMsg && (
-            <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 animate-in fade-in duration-200 ${
-              actionCompleteMsg.type === 'success'
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-            }`}>
-              <div className="flex items-center gap-2.5">
-                {actionCompleteMsg.type === 'success' ? (
-                  <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-                ) : (
-                  <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
-                )}
-                <span className="text-xs font-semibold">{actionCompleteMsg.text}</span>
-              </div>
-              <button
-                onClick={() => setActionCompleteMsg(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
-                title="Dismiss"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
 
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
             <div>
@@ -2267,7 +2433,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ adminUser, onDepositSucc
 
       {/* Sub-Tab 6: Global Support Ticket Manager */}
       {subTab === 'support' && (
-        <CustomerSupportPanel user={adminUser} />
+        <CustomerSupportPanel user={adminUser} initialTicketId={selectedSupportTicketId} />
       )}
 
       {/* Create User Account Modal */}

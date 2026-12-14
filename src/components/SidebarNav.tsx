@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { User } from '../types';
 import { useNavigation } from '../context/NavigationContext';
+import { BrandCrest } from './BrandLogo';
 
 interface SidebarNavProps {
   user: User | null;
@@ -153,7 +154,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                 Acc #{user.accountNumber}
               </span>
             </div>
-            <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" title="Account Active" />
+            <div className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" title="Account Active" />
           </div>
         )}
 
@@ -192,7 +193,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                       onClick={item.action}
                       className={`w-full py-2 px-3 rounded-xl flex items-center gap-3 text-left transition-all group cursor-pointer ${
                         isActive
-                          ? 'bg-[#00a3e0]/15 text-white font-bold border-l-3 border-[#00a3e0]'
+                          ? 'bg-[#00a3e0]/15 text-white font-bold border-l-2 border-[#00a3e0]'
                           : (item as any).isAdmin
                           ? 'text-amber-300 hover:bg-amber-500/10 hover:text-amber-200 font-medium'
                           : 'text-slate-300 hover:bg-[#14283f] hover:text-white font-medium'
@@ -224,8 +225,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>256-Bit SSL Core Encryption</span>
         </div>
-        <div className="text-[10px] text-slate-500 px-2">
-          <span>Silicon Valley Bank Platform v2026</span>
+        <div className="flex items-center gap-2 text-[10px] text-slate-400 px-2 pt-1">
+          <BrandCrest className="w-4 h-4 shrink-0" />
+          <span className="font-semibold text-slate-300">Silicon Valley Bank • 2026</span>
         </div>
       </div>
     </aside>

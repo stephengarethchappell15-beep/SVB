@@ -244,7 +244,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
                           isStatusApproved(txn.status)
                             ? 'bg-emerald-100 text-emerald-800'
                             : isStatusPending(txn.status)
-                            ? 'bg-amber-100 text-amber-800 animate-pulse'
+                            ? 'bg-amber-100 text-amber-800'
                             : 'bg-rose-100 text-rose-800'
                         }`}>
                           {isStatusApproved(txn.status) ? (

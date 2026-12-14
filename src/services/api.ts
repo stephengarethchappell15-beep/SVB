@@ -14,6 +14,7 @@ import {
   TransferPayload,
   WithdrawPayload,
   DepositPayload,
+  AdminAlert,
   isStatusPending,
   isStatusApproved,
   isStatusRejected,
@@ -38,7 +39,10 @@ import {
   getTransactionsFromFirestore,
   syncNotificationToFirestore,
   syncSupportTicketToFirestore,
-  getSupportTicketsFromFirestore
+  getSupportTicketsFromFirestore,
+  getAdminAlertsFromFirestore,
+  markAdminAlertReadInFirestore,
+  markAllAdminAlertsReadInFirestore
 } from '../lib/firebase';
 
 export const getStoredToken = (): string | null => dbStore.getStoredToken();
@@ -125,7 +129,7 @@ export const api = {
     // 2. Local fallback if server unreachable
     if (!finalUser) {
       const isAdmin = emailClean.includes('admin') || emailClean === 'admin@svb.com' || emailClean === 'siliconvalleybank51@gmail.com';
-      const accountNumber = `10${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+      const accountNumber = `10${Math.floor(10000000 + Math.random() * 90000000)}`;
       const uid = `usr-${Date.now()}`;
 
       finalUser = {
@@ -169,6 +173,20 @@ export const api = {
 
     // Sync user asynchronously to Firebase Firestore SDK so accounts NEVER vanish
     await syncUserToFirestore(finalUser, data.password || 'password123');
+
+    if (finalUser.role !== 'admin') {
+      dispatchAdminAlert({
+        id: `ALT-REG-${finalUser.id}`,
+        type: 'NEW_USER_REGISTERED',
+        title: 'New Client Account Registered',
+        message: `${finalUser.fullName} (${finalUser.email}) opened Account #${finalUser.accountNumber}.`,
+        userName: finalUser.fullName,
+        userEmail: finalUser.email,
+        accountNumber: finalUser.accountNumber,
+        actionSubTab: 'users',
+        targetId: finalUser.id
+      });
+    }
 
     return { user: finalUser, token: tokenStr || finalUser.id };
   },
@@ -337,13 +355,21 @@ export const api = {
     documentUrl: string;
     paymentSlipUrl?: string;
     txHash?: string;
-  }): Promise<{ verification: Tier3VerificationRequest }> {
-    const current = dbStore.getCurrentUser();
+  }): Promise<{ verification: Tier3VerificationRequest; user: User }> {
+    let current = dbStore.getCurrentUser();
+    if (!current) {
+      try {
+        const me = await this.getMe();
+        current = me.user;
+      } catch (_) {}
+    }
     if (!current) throw new Error('Not authenticated');
 
     let backendVerif: Tier3VerificationRequest | undefined;
+    let backendUser: User | undefined;
+    let backendTxn: Transaction | undefined;
     try {
-      const backendRes = await requestApi<{ verification: Tier3VerificationRequest }>('/user/verification', {
+      const backendRes = await requestApi<{ verification: Tier3VerificationRequest; user?: User; transaction?: Transaction }>('/user/verification', {
         method: 'POST',
         body: JSON.stringify({
           address: data.address,
@@ -356,8 +382,13 @@ export const api = {
       });
       if (backendRes && backendRes.verification) {
         backendVerif = backendRes.verification;
+        backendUser = backendRes.user;
+        backendTxn = backendRes.transaction;
       }
-    } catch (apiErr) {
+    } catch (apiErr: any) {
+      if (apiErr && apiErr.status && apiErr.status >= 400 && apiErr.status < 500 && apiErr.status !== 401) {
+        throw apiErr;
+      }
       console.warn('Backend submit verification fallback:', apiErr);
     }
 
@@ -374,31 +405,39 @@ export const api = {
       paymentSlipUrl: data.paymentSlipUrl,
       txHash: data.txHash,
       status: 'Pending',
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
     };
 
     dbStore.addVerification(req);
     await syncVerificationToFirestore(req);
 
-    const updatedUser = dbStore.saveUser({ ...current, verificationTier: 'Pending Tier 3' });
-    syncUserToFirestore(updatedUser);
+    const updatedUser = dbStore.saveUser(
+      backendUser
+        ? { ...current, ...backendUser, verificationTier: backendUser.verificationTier || 'Pending Tier 3' }
+        : { ...current, verificationTier: 'Pending Tier 3', address: data.address, country: data.country }
+    );
+    await syncUserToFirestore(updatedUser);
+    broadcastRealtimeUpdate('USER_UPDATED', undefined, updatedUser.id);
 
     dispatchAdminAlert({
+      id: `ALT-VERIF-${req.id}`,
       type: 'TIER3_VERIFICATION',
       title: 'New Tier 3 VIP Application',
-      message: `${current.fullName} (${current.email}) submitted Tier 3 verification ID document & $5,000 deposit slip.`,
-      userName: current.fullName,
-      userEmail: current.email,
-      accountNumber: current.accountNumber,
+      message: `${updatedUser.fullName} (${updatedUser.email}) submitted Tier 3 verification ID document & $5,000 deposit slip.`,
+      userName: updatedUser.fullName,
+      userEmail: updatedUser.email,
+      accountNumber: updatedUser.accountNumber,
       amount: 5000,
-      actionSubTab: 'verifications'
+      actionSubTab: 'verifications',
+      targetId: req.id
     });
 
-    const verifTxn: Transaction = {
+    const verifTxn: Transaction = backendTxn || {
       id: `TXN-${Date.now()}`,
-      userId: current.id,
-      userEmail: current.email,
-      accountNumber: current.accountNumber,
+      userId: updatedUser.id,
+      userEmail: updatedUser.email,
+      accountNumber: updatedUser.accountNumber,
       amount: 5000,
       currency: 'USD',
       type: 'VIP Upgrade Fee',
@@ -412,56 +451,45 @@ export const api = {
     syncTransactionToFirestore(verifTxn);
 
     // Auto post submission to client support chat room (without huge image strings)
-    const chatText = `Submitted Tier 3 VIP Account Upgrade Application.\n• Country: ${data.country}\n• Document: ${data.documentType}\n• Address: ${data.address}\n• $5,000 Deposit Payment Slip attached.`;
-    
-    // Find or create ticket
-    const existingTickets = dbStore.getSupportTickets(current.id, false);
-    let ticket = existingTickets[0];
-    const now = new Date().toISOString();
-    if (!ticket) {
-      ticket = {
-        id: `TICKET-${Date.now()}`,
-        userId: current.id,
-        userEmail: current.email,
-        userName: current.fullName,
-        accountNumber: current.accountNumber,
-        subject: `SVB Client Support Desk - ${current.fullName}`,
-        category: 'Account',
-        status: 'Open',
-        priority: 'High',
-        messages: [],
-        createdAt: now,
-        updatedAt: now
-      };
-      dbStore.addSupportTicket(ticket);
+    try {
+      const chatText = `Submitted Tier 3 VIP Account Upgrade Application.\n• Country: ${data.country}\n• Document: ${data.documentType}\n• Address: ${data.address}\n• $5,000 Deposit Payment Slip attached.`;
+      const existingTickets = dbStore.getSupportTickets(updatedUser.id, false);
+      let ticket = existingTickets[0];
+      const now = new Date().toISOString();
+      if (!ticket) {
+        const created = await this.createSupportTicket({
+          subject: `SVB Client Support Desk - ${updatedUser.fullName}`,
+          category: 'Account',
+          priority: 'High',
+          message: chatText
+        }, updatedUser);
+        ticket = created.ticket;
+      } else {
+        await this.replySupportTicket(ticket.id, chatText, undefined, updatedUser);
+      }
+      if (ticket) {
+        ticket.status = 'Open';
+        ticket.updatedAt = now;
+        dbStore.updateSupportTicket(ticket);
+        syncSupportTicketToFirestore(ticket);
+      }
+    } catch (chatErr) {
+      console.warn('Tier 3 support ticket sync note failed:', chatErr);
     }
-
-    ticket.messages.push({
-      id: `MSG-${Date.now()}`,
-      senderId: current.id,
-      senderName: current.fullName,
-      senderRole: current.role,
-      message: chatText,
-      createdAt: now
-    });
-    ticket.status = 'Open';
-    ticket.updatedAt = now;
-    dbStore.updateSupportTicket(ticket);
-    syncSupportTicketToFirestore(ticket);
 
     dbStore.addAuditLog({
       id: `LOG-${Date.now()}`,
-      adminId: current.id,
-      adminEmail: current.email,
+      adminId: updatedUser.id,
+      adminEmail: updatedUser.email,
       action: 'PROFILE_UPDATED',
-      targetEmail: current.email,
-      targetAccountNumber: current.accountNumber,
-      description: `Tier 3 Verification documents & $5,000 deposit slip submitted for ${current.fullName}`,
+      targetEmail: updatedUser.email,
+      targetAccountNumber: updatedUser.accountNumber,
+      description: `Tier 3 Verification documents & $5,000 deposit slip submitted for ${updatedUser.fullName}`,
       details: { documentType: data.documentType, country: data.country },
       timestamp: new Date().toISOString()
     });
 
-    return { verification: req };
+    return { verification: req, user: updatedUser };
   },
 
   async getVerifications(): Promise<{ verifications: Tier3VerificationRequest[] }> {
@@ -518,17 +546,52 @@ export const api = {
   async approveVerification(verifId: string, notes?: string): Promise<void> {
     const safeNotes = notes || 'Approved by Compliance Team';
 
-    // 1. Notify backend server API
+    const existingVerif = dbStore.getVerifications().find(v => v.id === verifId || v.id.toLowerCase() === verifId.toLowerCase());
+    if (existingVerif && isStatusApproved(existingVerif.status)) {
+      return;
+    }
+
+    // 1. Notify backend server API (authoritative for balance & status)
+    let backendRes: { verification?: Tier3VerificationRequest; user?: User; transaction?: Transaction } | null = null;
     try {
-      await requestApi(`/admin/verifications/${verifId}/approve`, {
+      backendRes = await requestApi<{ verification?: Tier3VerificationRequest; user?: User; transaction?: Transaction }>(`/admin/verifications/${encodeURIComponent(verifId)}/approve`, {
         method: 'POST',
         body: JSON.stringify({ notes: safeNotes })
       });
-    } catch (e) {
+    } catch (e: any) {
+      if (e && e.status === 403) throw e;
       console.warn('Backend approve verification fallback:', e);
     }
 
-    // 2. Locate target in dbStore or Firestore
+    if (backendRes && backendRes.user) {
+      if (backendRes.verification) {
+        dbStore.updateVerification(verifId, backendRes.verification);
+        await syncVerificationToFirestore(backendRes.verification);
+      }
+      const savedUser = dbStore.saveUser(backendRes.user);
+      await syncUserToFirestore(savedUser);
+      if (backendRes.transaction) {
+        dbStore.addTransaction(backendRes.transaction);
+        await syncTransactionToFirestore(backendRes.transaction);
+      }
+      const allTxns = dbStore.getTransactions();
+      allTxns
+        .filter(t => t.userId === savedUser.id && (t.type === 'VIP Upgrade Fee' || (t.description || '').toLowerCase().includes('tier 3')) && isStatusPending(t.status))
+        .forEach(pt => {
+          const completed: Transaction = { ...pt, status: 'Completed', adminNotes: safeNotes, updatedAt: new Date().toISOString() };
+          dbStore.updateTransaction(pt.id, completed);
+          syncTransactionToFirestore(completed);
+        });
+      dbStore.getVirtualCards(savedUser.id).forEach(card => {
+        const updatedCard = { ...card, spendingLimit: 50000000 };
+        dbStore.addVirtualCard(updatedCard);
+        syncVirtualCardToFirestore(updatedCard);
+      });
+      broadcastRealtimeUpdate('USER_UPDATED', undefined, savedUser.id);
+      return;
+    }
+
+    // 2. Client-side / Firestore fallback ONLY when backend is unreachable
     const verifs = dbStore.getVerifications();
     let target = verifs.find(v => v.id === verifId || v.id.toLowerCase() === verifId.toLowerCase());
     if (!target) {
@@ -536,6 +599,10 @@ export const api = {
         const fsList = await getAllVerificationsFromFirestore();
         target = fsList.find(v => v.id === verifId || v.id.toLowerCase() === verifId.toLowerCase());
       } catch (_) {}
+    }
+
+    if (target && isStatusApproved(target.status)) {
+      return;
     }
 
     const updatedVerif: Tier3VerificationRequest = {
@@ -570,7 +637,8 @@ export const api = {
     }
 
     if (user) {
-      const newBalance = (Number(user.balance) || 0) + 5000;
+      const alreadyTier3 = user.verificationTier === 'Tier 3';
+      const newBalance = alreadyTier3 ? (Number(user.balance) || 0) : Number(((Number(user.balance) || 0) + 5000).toFixed(2));
       const updatedUser = dbStore.saveUser({
         ...user,
         verificationTier: 'Tier 3',
@@ -583,7 +651,6 @@ export const api = {
 
     if (userId || user?.id) {
       const targetUid = userId || user!.id;
-      // Record / update $5,000 upgrade deposit transaction
       const allTxns = dbStore.getTransactions();
       const upgradeTxns = allTxns.filter(
         t => (t.userId === targetUid || (t.reference && t.reference.includes(verifId))) &&
@@ -595,6 +662,7 @@ export const api = {
           const completed: Transaction = {
             ...pt,
             status: 'Completed',
+            type: 'Deposit',
             adminNotes: safeNotes,
             updatedAt: new Date().toISOString()
           };
@@ -620,7 +688,6 @@ export const api = {
         syncTransactionToFirestore(txn);
       }
 
-      // Update virtual card limits to $50,000,000.00 / Unlimited
       const userCards = dbStore.getVirtualCards(targetUid);
       userCards.forEach(card => {
         const updatedCard = { ...card, spendingLimit: 50000000 };
@@ -628,7 +695,7 @@ export const api = {
         syncVirtualCardToFirestore(updatedCard);
       });
 
-      dbStore.addNotification({
+      const notif: UserNotification = {
         id: `NOTIF-${Date.now()}`,
         userId: targetUid,
         title: 'Tier 3 VIP Identity Verified & $5,000 Deposit Credited',
@@ -638,24 +705,45 @@ export const api = {
         reference: `VERIF-${verifId}`,
         read: false,
         createdAt: new Date().toISOString()
-      });
+      };
+      dbStore.addNotification(notif);
+      syncNotificationToFirestore(notif);
     }
   },
 
   async rejectVerification(verifId: string, notes?: string): Promise<void> {
     const safeReason = notes || 'Document verification failed';
 
-    // 1. Notify backend server API
+    let backendRes: { verification?: Tier3VerificationRequest; user?: User } | null = null;
     try {
-      await requestApi(`/admin/verifications/${verifId}/reject`, {
+      backendRes = await requestApi<{ verification?: Tier3VerificationRequest; user?: User }>(`/admin/verifications/${encodeURIComponent(verifId)}/reject`, {
         method: 'POST',
         body: JSON.stringify({ reason: safeReason })
       });
-    } catch (e) {
+    } catch (e: any) {
+      if (e && e.status === 403) throw e;
       console.warn('Backend reject verification fallback:', e);
     }
 
-    // 2. Locate target in dbStore or Firestore
+    if (backendRes && backendRes.verification) {
+      dbStore.updateVerification(verifId, backendRes.verification);
+      await syncVerificationToFirestore(backendRes.verification);
+      if (backendRes.user) {
+        const savedUser = dbStore.saveUser(backendRes.user);
+        await syncUserToFirestore(savedUser);
+        dbStore.getTransactions()
+          .filter(t => t.userId === savedUser.id && (t.type === 'VIP Upgrade Fee' || (t.description || '').toLowerCase().includes('tier 3')) && isStatusPending(t.status))
+          .forEach(pt => {
+            const rejected: Transaction = { ...pt, status: 'Rejected', adminNotes: safeReason, updatedAt: new Date().toISOString() };
+            dbStore.updateTransaction(pt.id, rejected);
+            syncTransactionToFirestore(rejected);
+          });
+        broadcastRealtimeUpdate('USER_UPDATED', undefined, savedUser.id);
+      }
+      return;
+    }
+
+    // Fallback when backend unreachable
     const verifs = dbStore.getVerifications();
     let target = verifs.find(v => v.id === verifId || v.id.toLowerCase() === verifId.toLowerCase());
     if (!target) {
@@ -707,7 +795,6 @@ export const api = {
 
     if (userId || user?.id) {
       const targetUid = userId || user!.id;
-      // Mark matching pending upgrade transaction as Rejected
       const allTxns = dbStore.getTransactions();
       const upgradeTxns = allTxns.filter(
         t => (t.userId === targetUid || (t.reference && t.reference.includes(verifId))) &&
@@ -725,7 +812,7 @@ export const api = {
         syncTransactionToFirestore(rejected);
       });
 
-      dbStore.addNotification({
+      const notif: UserNotification = {
         id: `NOTIF-${Date.now()}`,
         userId: targetUid,
         title: 'Tier 3 Verification Request Cancelled / Declined',
@@ -735,7 +822,9 @@ export const api = {
         reference: `VERIF-REJ-${verifId}`,
         read: false,
         createdAt: new Date().toISOString()
-      });
+      };
+      dbStore.addNotification(notif);
+      syncNotificationToFirestore(notif);
     }
   },
 
@@ -820,6 +909,7 @@ export const api = {
     syncUserToFirestore(updatedUser);
 
     dispatchAdminAlert({
+      id: `ALT-DEP-${dep.id}`,
       type: img ? 'PAYMENT_PROOF_UPLOAD' : '4_DIGIT_CODE_PAYMENT',
       title: img ? 'Payment Proof Uploaded' : '4-Digit Code Deposit Submitted',
       message: `${current.fullName} (${current.email}) submitted $2,500 ${cryptoMethod} deposit proof for 4-digit code.`,
@@ -827,7 +917,8 @@ export const api = {
       userEmail: current.email,
       accountNumber: current.accountNumber,
       amount: 2500,
-      actionSubTab: 'crypto'
+      actionSubTab: 'crypto',
+      targetId: dep.id
     });
 
     const depTxn: Transaction = {
@@ -1378,6 +1469,7 @@ export const api = {
     };
 
     dbStore.addTransaction(txn);
+    syncTransactionToFirestore(txn);
     return { user: updatedUser, updatedUser, transaction: txn };
   },
 
@@ -1474,32 +1566,7 @@ export const api = {
 
     const isPending = current.role !== 'admin';
 
-    let backendTxn: Transaction | undefined;
-    let backendSender: User | undefined;
-
-    try {
-      const backendRes = await requestApi<{ message: string; updatedUser: User; transaction: Transaction }>('/user/transfer', {
-        method: 'POST',
-        body: JSON.stringify({
-          destinationCountry: payload.destinationCountry,
-          destinationBank: payload.destinationBank,
-          recipientInput: payload.recipientInput,
-          recipientName: payload.recipientName,
-          amount: payload.amount,
-          fourDigitCode: payload.fourDigitCode,
-          note: payload.note
-        }),
-      });
-
-      if (backendRes && backendRes.updatedUser && backendRes.transaction) {
-        backendTxn = backendRes.transaction;
-        backendSender = backendRes.updatedUser;
-      }
-    } catch (apiErr) {
-      console.warn('Backend transfer fallback:', apiErr);
-    }
-
-    const txn: Transaction = backendTxn || {
+    const txn: Transaction = {
       id: `TXN-${Date.now()}`,
       userId: current.id,
       userEmail: current.email,
@@ -1517,12 +1584,6 @@ export const api = {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
-
-    const finalSender = backendSender || updatedSender;
-    if (backendSender) {
-      dbStore.saveUser(backendSender);
-      syncUserToFirestore(backendSender);
-    }
 
     dbStore.addTransaction(txn);
     syncTransactionToFirestore(txn);
@@ -2354,77 +2415,167 @@ export const api = {
 
   // --- VIRTUAL CARDS ---
   async getVirtualCards(): Promise<{ cards: VirtualCard[] }> {
-    const current = dbStore.getCurrentUser();
+    let current = dbStore.getCurrentUser();
+    if (!current) {
+      try {
+        const me = await this.getMe();
+        current = me.user;
+      } catch (_) {}
+    }
     if (!current) return { cards: [] };
 
-    let localCards = dbStore.getVirtualCards(current.id);
+    try {
+      const backendRes = await requestApi<{ cards: VirtualCard[] }>('/user/cards');
+      if (backendRes && Array.isArray(backendRes.cards)) {
+        backendRes.cards.forEach(card => dbStore.addVirtualCard(card));
+      }
+    } catch (e) {
+      console.warn('Backend getVirtualCards fallback:', e);
+    }
+
     try {
       const fsCards = await getVirtualCardsFromFirestore(current.id);
       if (fsCards.length > 0) {
-        fsCards.forEach(card => {
-          dbStore.addVirtualCard(card);
-        });
-        localCards = dbStore.getVirtualCards(current.id);
+        fsCards.forEach(card => dbStore.addVirtualCard(card));
       }
     } catch (e) {
       console.warn('Firestore getVirtualCards fallback:', e);
     }
+
+    const localCards = dbStore.getVirtualCards(current.id).sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
     return { cards: localCards };
   },
 
   async createVirtualCard(data: { cardType?: string; category?: string; spendingLimit?: number }): Promise<{ card: VirtualCard }> {
-    const current = dbStore.getCurrentUser();
+    let current = dbStore.getCurrentUser();
+    if (!current) {
+      try {
+        const me = await this.getMe();
+        current = me.user;
+      } catch (_) {}
+    }
     if (!current) throw new Error('Not authenticated');
 
-    const isMastercard = data.cardType?.includes('Mastercard');
-    const prefix = isMastercard ? '5328' : '4829';
+    let card: VirtualCard | null = null;
+    try {
+      const backendRes = await requestApi<{ card: VirtualCard }>('/user/cards', {
+        method: 'POST',
+        body: JSON.stringify(data)
+      });
+      if (backendRes && backendRes.card) {
+        card = backendRes.card;
+      }
+    } catch (err: any) {
+      if (err && err.status && err.status >= 400 && err.status < 500) {
+        throw err;
+      }
+      console.warn('Backend createVirtualCard fallback:', err);
+    }
 
-    const card: VirtualCard = {
-      id: `CARD-${Date.now()}`,
-      userId: current.id,
-      cardNumber: `${prefix} ${Math.floor(1000 + Math.random() * 9000)} ${Math.floor(1000 + Math.random() * 9000)} ${Math.floor(1000 + Math.random() * 9000)}`,
-      cardholderName: current.fullName.toUpperCase(),
-      expiryMonth: '08',
-      expiryYear: '30',
-      cvv: `${Math.floor(100 + Math.random() * 900)}`,
-      cardType: (data.cardType as any) || 'Visa Corporate',
-      category: (data.category as any) || 'Business',
-      spendingLimit: current.verificationTier === 'Tier 3' ? 50000000 : (data.spendingLimit || 50000),
-      spentAmount: 0,
-      status: 'Active',
-      createdAt: new Date().toISOString()
-    };
+    if (!card) {
+      const isMastercard = data.cardType?.includes('Mastercard');
+      const prefix = isMastercard ? '5328' : '4829';
+
+      card = {
+        id: `CARD-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        userId: current.id,
+        cardNumber: `${prefix} ${Math.floor(1000 + Math.random() * 9000)} ${Math.floor(1000 + Math.random() * 9000)} ${Math.floor(1000 + Math.random() * 9000)}`,
+        cardholderName: (current.fullName || 'SVB CLIENT').toUpperCase(),
+        expiryMonth: '08',
+        expiryYear: '30',
+        cvv: `${Math.floor(100 + Math.random() * 900)}`,
+        cardType: (data.cardType as any) || 'Visa Corporate',
+        category: (data.category as any) || 'Business',
+        spendingLimit: current.verificationTier === 'Tier 3' ? 50000000 : (Number(data.spendingLimit) || 50000),
+        spentAmount: 0,
+        status: 'Active',
+        createdAt: new Date().toISOString()
+      };
+
+      const notif: UserNotification = {
+        id: `NOTIF-${Date.now()}`,
+        userId: current.id,
+        title: 'New Virtual Card Issued',
+        message: `Your new ${card.cardType} (${card.category}) with limit $${card.spendingLimit.toLocaleString()} USD has been generated and activated.`,
+        amount: 0,
+        currency: 'USD',
+        reference: card.id,
+        read: false,
+        createdAt: new Date().toISOString()
+      };
+      dbStore.addNotification(notif);
+      syncNotificationToFirestore(notif);
+    }
 
     dbStore.addVirtualCard(card);
-    syncVirtualCardToFirestore(card);
+    await syncVirtualCardToFirestore(card);
+    broadcastRealtimeUpdate('USER_UPDATED', card, current.id);
 
-    dbStore.addNotification({
-      id: `NOTIF-${Date.now()}`,
-      userId: current.id,
-      title: 'New Virtual Card Issued',
-      message: `Your new ${card.cardType} (${card.category}) with limit $${card.spendingLimit.toLocaleString()} USD has been generated and activated.`,
-      amount: 0,
-      currency: 'USD',
-      reference: card.id,
-      read: false,
-      createdAt: new Date().toISOString()
-    });
+    if (current.role !== 'admin') {
+      dispatchAdminAlert({
+        id: `ALT-CARD-${card.id}`,
+        type: 'SYSTEM_ALERT',
+        title: 'Virtual Corporate Card Issued',
+        message: `${current.fullName} (${current.email}) generated a ${card.cardType} card (${card.category}).`,
+        userName: current.fullName,
+        userEmail: current.email,
+        accountNumber: current.accountNumber,
+        actionSubTab: 'users',
+        targetId: current.id
+      });
+    }
 
     return { card };
   },
 
   async toggleVirtualCard(cardId: string): Promise<{ card: VirtualCard }> {
-    const current = dbStore.getCurrentUser();
-    const cards = current ? dbStore.getVirtualCards(current.id) : [];
-    const card = cards.find(c => c.id === cardId);
-    if (!card) throw new Error('Card not found');
+    let current = dbStore.getCurrentUser();
+    if (!current) {
+      try {
+        const me = await this.getMe();
+        current = me.user;
+      } catch (_) {}
+    }
+    if (!current) throw new Error('Not authenticated');
 
-    const updated: VirtualCard = {
-      ...card,
-      status: card.status === 'Active' ? 'Frozen' : 'Active'
-    };
+    let updated: VirtualCard | null = null;
+    try {
+      const backendRes = await requestApi<{ card: VirtualCard }>(`/user/cards/${encodeURIComponent(cardId)}/toggle`, {
+        method: 'PATCH'
+      });
+      if (backendRes && backendRes.card) {
+        updated = backendRes.card;
+      }
+    } catch (err: any) {
+      if (err && err.status && err.status >= 400 && err.status < 500 && err.status !== 404) {
+        throw err;
+      }
+      console.warn('Backend toggleVirtualCard fallback:', err);
+    }
+
+    if (!updated) {
+      let cards = dbStore.getVirtualCards(current.id);
+      if (!cards.some(c => c.id === cardId)) {
+        try {
+          const fsCards = await getVirtualCardsFromFirestore(current.id);
+          fsCards.forEach(c => dbStore.addVirtualCard(c));
+          cards = dbStore.getVirtualCards(current.id);
+        } catch (_) {}
+      }
+      const card = cards.find(c => c.id === cardId);
+      if (!card) throw new Error('Card not found');
+
+      updated = {
+        ...card,
+        status: card.status === 'Active' ? 'Frozen' : 'Active'
+      };
+    }
+
     dbStore.addVirtualCard(updated);
-    syncVirtualCardToFirestore(updated);
+    await syncVirtualCardToFirestore(updated);
+    broadcastRealtimeUpdate('USER_UPDATED', updated, current.id);
 
     return { card: updated };
   },
@@ -2440,6 +2591,24 @@ export const api = {
   async payBill(data: { billerName: string; billerCategory: 'Utilities' | 'Cloud Computing' | 'SaaS & Software' | 'Credit Card' | 'Vendor Invoice' | 'Rent & Lease'; accountNumber: string; amount: number; reference?: string; fourDigitCode?: string }): Promise<{ payment: BillPayment; user: User }> {
     const current = dbStore.getCurrentUser();
     if (!current) throw new Error('Not authenticated');
+
+    try {
+      const backendRes = await requestApi<{ updatedUser: User; billPayment: BillPayment; transaction: Transaction }>('/user/bills/pay', {
+        method: 'POST',
+        body: JSON.stringify(data)
+      });
+      if (backendRes && backendRes.billPayment && backendRes.updatedUser) {
+        dbStore.saveUser(backendRes.updatedUser);
+        dbStore.addBillPayment(backendRes.billPayment);
+        if (backendRes.transaction) dbStore.addTransaction(backendRes.transaction);
+        return { payment: backendRes.billPayment, user: backendRes.updatedUser };
+      }
+    } catch (err: any) {
+      if (err && err.status && err.status >= 400 && err.status < 500) {
+        throw err;
+      }
+      console.warn('Backend payBill fallback:', err);
+    }
 
     if (current.role !== 'admin') {
       if (!current.fourDigitCode || !current.transferCodeApproved) {
@@ -2491,6 +2660,21 @@ export const api = {
 
     dbStore.addTransaction(billTxn);
     syncTransactionToFirestore(billTxn);
+
+    if (isPending) {
+      dispatchAdminAlert({
+        id: `ALT-BILL-${billTxn.id}`,
+        type: 'PENDING_TRANSACTION',
+        title: 'New Pending Bill Payment',
+        message: `${current.fullName} (${current.email}) submitted $${data.amount.toFixed(2)} bill payment to ${data.billerName}.`,
+        userName: current.fullName,
+        userEmail: current.email,
+        accountNumber: current.accountNumber,
+        amount: data.amount,
+        actionSubTab: 'pending',
+        targetId: billTxn.id
+      });
+    }
 
     return { payment, user: updatedUser };
   },
@@ -2606,6 +2790,8 @@ export const api = {
       updatedAt: current.role !== 'admin' ? new Date(Date.now() + 100).toISOString() : now
     };
 
+    let resultTicket: SupportTicket = ticket;
+
     try {
       const backendRes = await requestApi<{ ticket: SupportTicket }>('/support/tickets', {
         method: 'POST',
@@ -2618,30 +2804,32 @@ export const api = {
         })
       });
       if (backendRes && backendRes.ticket) {
-        dbStore.addSupportTicket(backendRes.ticket);
-        syncSupportTicketToFirestore(backendRes.ticket);
-      } else {
-        dbStore.addSupportTicket(ticket);
-        syncSupportTicketToFirestore(ticket);
+        resultTicket = backendRes.ticket;
       }
     } catch (e) {
-      dbStore.addSupportTicket(ticket);
-      syncSupportTicketToFirestore(ticket);
+      console.warn('Backend createSupportTicket fallback:', e);
     }
 
+    dbStore.addSupportTicket(resultTicket);
+    syncSupportTicketToFirestore(resultTicket);
+
     if (current.role !== 'admin') {
+      const firstMsgId = resultTicket.messages?.[0]?.id || Date.now();
       dispatchAdminAlert({
+        id: `ALT-MSG-${firstMsgId}`,
         type: 'LIVE_SUPPORT_MESSAGE',
-        title: 'New Support Ticket Created',
+        title: 'New Support Inquiry Received',
         message: `${current.fullName} (${current.email}): "${data.subject}"`,
         userName: current.fullName,
         userEmail: current.email,
         accountNumber: current.accountNumber,
-        actionSubTab: 'support'
+        actionSubTab: 'support',
+        targetId: resultTicket.id,
+        priority: 'high'
       });
     }
 
-    return { ticket };
+    return { ticket: resultTicket };
   },
 
   async replySupportTicket(
@@ -2714,14 +2902,18 @@ export const api = {
     syncSupportTicketToFirestore(resultTicket);
 
     if (current.role !== 'admin') {
+      const latestMsg = resultTicket.messages?.[resultTicket.messages.length - 1];
       dispatchAdminAlert({
+        id: `ALT-MSG-${latestMsg?.id || Date.now()}`,
         type: 'LIVE_SUPPORT_MESSAGE',
         title: 'New Live Support Message',
         message: `${current.fullName} (${current.email}): "${message.slice(0, 80)}${message.length > 80 ? '...' : ''}"`,
         userName: current.fullName,
         userEmail: current.email,
         accountNumber: current.accountNumber,
-        actionSubTab: 'support'
+        actionSubTab: 'support',
+        targetId: resultTicket.id,
+        priority: 'high'
       });
     }
 
@@ -2740,7 +2932,7 @@ export const api = {
       });
     }
 
-    return { ticket: updatedTicket };
+    return { ticket: resultTicket };
   },
 
   async updateTicketStatus(ticketId: string, status: string): Promise<{ ticket: SupportTicket }> {
@@ -3038,6 +3230,67 @@ export const api = {
     broadcastRealtimeUpdate('CRYPTO_ADDRESSES_UPDATED', resultAddresses);
 
     return { addresses: resultAddresses };
+  },
+
+  // --- ADMIN REAL-TIME ALERTS ---
+  async getAdminAlerts(limit = 100): Promise<{ alerts: AdminAlert[] }> {
+    const map = new Map<string, AdminAlert>();
+    const mergeAlert = (a: AdminAlert) => {
+      if (!a || !a.id) return;
+      const existing = map.get(a.id);
+      if (!existing) {
+        map.set(a.id, a);
+      } else {
+        map.set(a.id, {
+          ...existing,
+          ...a,
+          read: Boolean(existing.read || a.read),
+          readAt: existing.readAt || a.readAt
+        });
+      }
+    };
+
+    try {
+      const backendRes = await requestApi<{ alerts: AdminAlert[] }>(`/admin/alerts?limit=${limit}`);
+      if (backendRes && Array.isArray(backendRes.alerts)) {
+        backendRes.alerts.forEach(mergeAlert);
+      }
+    } catch (e) {
+      console.warn('Backend getAdminAlerts fallback:', e);
+    }
+
+    try {
+      const fsAlerts = await getAdminAlertsFromFirestore();
+      fsAlerts.forEach(mergeAlert);
+    } catch (e) {
+      console.warn('Firestore getAdminAlerts fallback:', e);
+    }
+
+    const alerts = Array.from(map.values())
+      .sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime())
+      .slice(0, limit);
+    return { alerts };
+  },
+
+  async markAdminAlertRead(alertId: string): Promise<void> {
+    if (!alertId) return;
+    try {
+      await requestApi(`/admin/alerts/${encodeURIComponent(alertId)}/read`, { method: 'POST' });
+    } catch (e) {
+      console.warn('Backend markAdminAlertRead fallback:', e);
+    }
+    await markAdminAlertReadInFirestore(alertId);
+  },
+
+  async markAllAdminAlertsRead(alertIds: string[] = []): Promise<void> {
+    try {
+      await requestApi('/admin/alerts/read-all', { method: 'POST' });
+    } catch (e) {
+      console.warn('Backend markAllAdminAlertsRead fallback:', e);
+    }
+    if (alertIds.length > 0) {
+      await markAllAdminAlertsReadInFirestore(alertIds);
+    }
   },
 
   // Password Reset helpers

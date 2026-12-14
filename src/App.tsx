@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Navbar } from './components/Navbar';
 import { SidebarNav } from './components/SidebarNav';
 import { MobileNav } from './components/MobileNav';
@@ -14,6 +14,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { TransactionHistory } from './components/TransactionHistory';
 import { ReceiptModal } from './components/ReceiptModal';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
+import { AdminNotificationsDrawer } from './components/AdminNotificationsDrawer';
 import { VirtualCardsPanel } from './components/VirtualCardsPanel';
 import { BillPayPanel } from './components/BillPayPanel';
 import { Homepage } from './components/Homepage';
@@ -22,11 +23,26 @@ import { SupportChatWidget } from './components/SupportChatWidget';
 import { api, getStoredToken, removeStoredToken } from './services/api';
 import { dbStore } from './services/dbStore';
 import { subscribeRealtimeUpdates } from './services/realtimeBus';
-import { subscribeUserFromFirestore, subscribeTransactionsFromFirestore, subscribeNotificationsFromFirestore, subscribeVerificationsFromFirestore } from './lib/firebase';
-import { subscribeAdminAlerts, AdminAlert } from './services/adminAlerts';
+import {
+  subscribeUserFromFirestore,
+  subscribeTransactionsFromFirestore,
+  subscribeNotificationsFromFirestore,
+  subscribeVerificationsFromFirestore,
+  subscribeAdminNotificationsFromFirestore,
+  subscribeSupportTicketsFromFirestore
+} from './lib/firebase';
+import {
+  subscribeAdminAlerts,
+  AdminAlert,
+  playAdminAlertChime,
+  triggerDesktopNotification,
+  isAdminAlertMuted,
+  setAdminAlertMuted
+} from './services/adminAlerts';
 import { User, Transaction, UserNotification } from './types';
-import { ShieldCheck, Building2, ShieldAlert, Bell, ArrowUpRight, X } from 'lucide-react';
+import { ShieldCheck, ShieldAlert, Bell, ArrowUpRight, X } from 'lucide-react';
 import { NavigationProvider, useNavigation, MainTabType } from './context/NavigationContext';
+import { BrandCrest, BrandLogo } from './components/BrandLogo';
 
 function AppContent() {
   const { activeTab, navigateTo, resetHistory } = useNavigation();
@@ -41,19 +57,169 @@ function AppContent() {
   // Modals & Drawers
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
+  const [showAdminNotifDrawer, setShowAdminNotifDrawer] = useState(false);
   const [receiptTxn, setReceiptTxn] = useState<Transaction | null>(null);
   const [showLegalModal, setShowLegalModal] = useState(false);
   const [legalTab, setLegalTab] = useState<LegalDocType>('privacy');
   const [globalAdminAlert, setGlobalAdminAlert] = useState<AdminAlert | null>(null);
+  const [adminAlerts, setAdminAlerts] = useState<AdminAlert[]>([]);
+  const [unreadSupportMessagesCount, setUnreadSupportMessagesCount] = useState(0);
+  const [adminSoundMuted, setAdminSoundMuted] = useState(() => isAdminAlertMuted());
+  const seenAdminAlertIdsRef = useRef<Set<string>>(new Set());
+  const alertsHydratedRef = useRef(false);
+
+  const mergeIncomingAdminAlerts = useCallback((incoming: AdminAlert[], notifyNew: boolean) => {
+    if (!incoming || incoming.length === 0) return;
+
+    const brandNewUnread: AdminAlert[] = [];
+    incoming.forEach(a => {
+      if (!a || !a.id) return;
+      if (!seenAdminAlertIdsRef.current.has(a.id)) {
+        seenAdminAlertIdsRef.current.add(a.id);
+        if (notifyNew && alertsHydratedRef.current && !a.read) {
+          brandNewUnread.push(a);
+        }
+      }
+    });
+
+    setAdminAlerts(prev => {
+      const map = new Map<string, AdminAlert>();
+      const addItem = (item: AdminAlert) => {
+        if (!item || !item.id) return;
+        const existing = map.get(item.id);
+        if (!existing) {
+          map.set(item.id, item);
+        } else {
+          map.set(item.id, {
+            ...existing,
+            ...item,
+            read: Boolean(existing.read || item.read),
+            readAt: existing.readAt || item.readAt
+          });
+        }
+      };
+      prev.forEach(addItem);
+      incoming.forEach(addItem);
+      return Array.from(map.values())
+        .sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime())
+        .slice(0, 150);
+    });
+
+    if (brandNewUnread.length > 0) {
+      const latest = brandNewUnread[0];
+      playAdminAlertChime();
+      triggerDesktopNotification(
+        `[SVB Alert] ${latest.title}`,
+        `${latest.message}${latest.userName ? ` (${latest.userName})` : ''}`,
+        latest
+      );
+      setGlobalAdminAlert(latest);
+    }
+  }, []);
+
+  const handleSelectAdminAlert = useCallback(async (alert: AdminAlert) => {
+    setAdminAlerts(prev =>
+      prev.map(a => (a.id === alert.id ? { ...a, read: true, readAt: new Date().toISOString() } : a))
+    );
+    setGlobalAdminAlert(prev => (prev?.id === alert.id ? null : prev));
+    setShowAdminNotifDrawer(false);
+
+    if (alert.type === 'LIVE_SUPPORT_MESSAGE' && alert.targetId) {
+      api.markTicketRead(alert.targetId, 'admin').catch(() => {});
+    }
+    api.markAdminAlertRead(alert.id).catch(() => {});
+
+    const targetSubTab = alert.actionSubTab || (alert.type === 'LIVE_SUPPORT_MESSAGE' ? 'support' : 'pending');
+    navigateTo('admin', {
+      subTab: targetSubTab,
+      data: alert.targetId ? { ticketId: alert.targetId, targetId: alert.targetId, ts: Date.now() } : undefined
+    });
+  }, [navigateTo]);
+
+  const handleMarkAllAdminAlertsRead = useCallback(async () => {
+    const unreadIds = adminAlerts.filter(a => !a.read).map(a => a.id);
+    const now = new Date().toISOString();
+    setAdminAlerts(prev => prev.map(a => ({ ...a, read: true, readAt: a.readAt || now })));
+    setGlobalAdminAlert(null);
+    await api.markAllAdminAlertsRead(unreadIds);
+  }, [adminAlerts]);
+
+  const handleToggleAdminMute = useCallback(() => {
+    setAdminSoundMuted(prev => {
+      const next = !prev;
+      setAdminAlertMuted(next);
+      if (!next) playAdminAlertChime(true);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
-    if (user?.role === 'admin') {
-      const unsub = subscribeAdminAlerts((alert) => {
-        setGlobalAdminAlert(alert);
-      });
-      return () => unsub();
+    if (user?.role !== 'admin') {
+      seenAdminAlertIdsRef.current.clear();
+      alertsHydratedRef.current = false;
+      setAdminAlerts([]);
+      setUnreadSupportMessagesCount(0);
+      setGlobalAdminAlert(null);
+      return;
     }
-  }, [user?.role]);
+
+    let cancelled = false;
+    seenAdminAlertIdsRef.current.clear();
+    alertsHydratedRef.current = false;
+
+    const hydrateAdminNotifications = async () => {
+      try {
+        const [alertsRes, ticketsRes] = await Promise.all([
+          api.getAdminAlerts(100),
+          api.getSupportTickets(user)
+        ]);
+        if (cancelled) return;
+        if (alertsRes?.alerts) {
+          alertsRes.alerts.forEach(a => seenAdminAlertIdsRef.current.add(a.id));
+          setAdminAlerts(alertsRes.alerts);
+        }
+        if (ticketsRes?.tickets) {
+          setUnreadSupportMessagesCount(ticketsRes.tickets.filter(t => t.adminRead === false).length);
+        }
+      } catch (err) {
+        console.warn('Admin notifications hydration warning:', err);
+      } finally {
+        if (!cancelled) alertsHydratedRef.current = true;
+      }
+    };
+
+    hydrateAdminNotifications();
+
+    const unsubLocalAlerts = subscribeAdminAlerts((alert) => {
+      mergeIncomingAdminAlerts([alert], true);
+    });
+
+    const unsubFsAlerts = subscribeAdminNotificationsFromFirestore((fsAlerts) => {
+      mergeIncomingAdminAlerts(fsAlerts, true);
+      if (!alertsHydratedRef.current) {
+        alertsHydratedRef.current = true;
+      }
+    });
+
+    const unsubSupportUnread = subscribeSupportTicketsFromFirestore(undefined, true, (fsTickets) => {
+      setUnreadSupportMessagesCount(fsTickets.filter(t => t.adminRead === false).length);
+    });
+
+    const handleDesktopClick = (e: any) => {
+      if (e?.detail) {
+        handleSelectAdminAlert(e.detail);
+      }
+    };
+    window.addEventListener('svbAdminNotificationClicked', handleDesktopClick);
+
+    return () => {
+      cancelled = true;
+      unsubLocalAlerts();
+      unsubFsAlerts();
+      unsubSupportUnread();
+      window.removeEventListener('svbAdminNotificationClicked', handleDesktopClick);
+    };
+  }, [user?.id, user?.role, mergeIncomingAdminAlerts, handleSelectAdminAlert]);
 
   const openLegalDoc = (doc: LegalDocType) => {
     setLegalTab(doc);
@@ -162,8 +328,18 @@ function AppContent() {
       }
 
       if (user.role === 'admin') {
-        const txnsRes = await api.getAllTransactions();
+        const [txnsRes, alertsRes, ticketsRes] = await Promise.all([
+          api.getAllTransactions(),
+          api.getAdminAlerts(100),
+          api.getSupportTickets(user)
+        ]);
         setTransactions(txnsRes.transactions);
+        if (alertsRes?.alerts) {
+          mergeIncomingAdminAlerts(alertsRes.alerts, true);
+        }
+        if (ticketsRes?.tickets) {
+          setUnreadSupportMessagesCount(ticketsRes.tickets.filter(t => t.adminRead === false).length);
+        }
       } else {
         const txnsRes = await api.getTransactions();
         setTransactions(txnsRes.transactions);
@@ -293,7 +469,9 @@ function AppContent() {
     }
   };
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadCount = user?.role === 'admin'
+    ? adminAlerts.filter(a => !a.read).length
+    : notifications.filter(n => !n.read).length;
 
   return (
     <div className={`min-h-screen font-sans antialiased selection:bg-[#0284c7] selection:text-white flex flex-col transition-colors duration-200 ${theme === 'light' ? 'light-mode bg-[#f1f3f5] text-slate-800' : 'dark-mode bg-[#0f172a] text-slate-100'}`}>
@@ -304,7 +482,21 @@ function AppContent() {
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         unreadNotifsCount={unreadCount}
-        onOpenNotifications={() => setShowNotifDrawer(true)}
+        unreadMessagesCount={user?.role === 'admin' ? unreadSupportMessagesCount : 0}
+        onOpenNotifications={() => {
+          if (user?.role === 'admin') {
+            setShowAdminNotifDrawer(true);
+          } else {
+            setShowNotifDrawer(true);
+          }
+        }}
+        onOpenMessages={() => {
+          if (user?.role === 'admin') {
+            navigateTo('admin', { subTab: 'support' });
+          } else {
+            setActiveTab('support');
+          }
+        }}
         onLogout={handleLogout}
         onOpenAuth={() => setShowAuthModal(true)}
         theme={theme}
@@ -337,8 +529,8 @@ function AppContent() {
         <main className="flex-1 bg-transparent px-3 sm:px-6 py-5 pb-20 md:pb-6 max-w-[1600px] w-full mx-auto overflow-x-hidden">
           
           {loading ? (
-            <div className="flex flex-col items-center justify-center py-24 space-y-3 text-slate-500 animate-pulse">
-              <Building2 className="w-10 h-10 text-[#00a3e0]" />
+            <div className="flex flex-col items-center justify-center py-24 space-y-3 text-slate-500">
+              <BrandCrest className="w-12 h-12" />
               <p className="text-xs font-semibold">Connecting to Silicon Valley Bank Core Ledger...</p>
             </div>
           ) : activeTab === 'home' || !user ? (
@@ -432,6 +624,12 @@ function AppContent() {
                 <AdminPanel
                   adminUser={user}
                   onDepositSuccess={handleDepositSuccess}
+                  adminAlerts={adminAlerts}
+                  unreadMessagesCount={unreadSupportMessagesCount}
+                  soundMuted={adminSoundMuted}
+                  onToggleMute={handleToggleAdminMute}
+                  onOpenNotificationsCenter={() => setShowAdminNotifDrawer(true)}
+                  onSelectAdminAlert={handleSelectAdminAlert}
                 />
               )}
 
@@ -472,8 +670,11 @@ function AppContent() {
             <span>•</span>
             <button onClick={() => openLegalDoc('cookies')} className="hover:text-cyan-400 transition-colors">Cookie Policy</button>
           </div>
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-slate-900 pt-4">
-            <p>© 2026 Silicon Valley Bank (SVB) Core Banking Platform.</p>
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-slate-900 pt-4">
+            <div className="flex items-center gap-2.5">
+              <BrandLogo variant="dark" compact />
+              <p>© 2026 Silicon Valley Bank (SVB) Core Banking Platform.</p>
+            </div>
             <div className="flex items-center gap-4 text-slate-400">
               <span className="flex items-center gap-1"><ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> 256-Bit Banking SSL Encrypted</span>
               <span>•</span>
@@ -485,17 +686,17 @@ function AppContent() {
 
       {/* Global Floating Admin Alert Toast Banner */}
       {globalAdminAlert && user?.role === 'admin' && activeTab !== 'admin' && (
-        <div className="fixed top-20 right-4 z-50 max-w-md bg-slate-900/95 backdrop-blur-md border-2 border-amber-500 rounded-2xl p-4 shadow-2xl text-white animate-bounce-subtle">
+        <div className="fixed top-20 right-4 z-50 max-w-md bg-slate-900/95 backdrop-blur-md border-2 border-amber-500 rounded-2xl p-4 shadow-2xl text-white">
           <div className="flex items-start justify-between gap-3">
             <div className="p-2.5 bg-amber-500/20 rounded-xl text-amber-400 shrink-0 border border-amber-500/30">
-              <Bell className="w-5 h-5 animate-bounce" />
+              <Bell className="w-5 h-5" />
             </div>
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/30">
-                  ⚡ Instant Admin Alert
+                  Instant Admin Alert
                 </span>
-                <span className="text-[10px] text-slate-400">
+                <span className="text-[10px] text-slate-400 tabular-nums">
                   {new Date(globalAdminAlert.timestamp).toLocaleTimeString()}
                 </span>
               </div>
@@ -503,8 +704,9 @@ function AppContent() {
               <p className="text-[11px] text-slate-300 mt-0.5 line-clamp-2">{globalAdminAlert.message}</p>
             </div>
             <button
+              type="button"
               onClick={() => setGlobalAdminAlert(null)}
-              className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+              className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
               title="Dismiss"
             >
               <X className="w-4 h-4" />
@@ -512,13 +714,11 @@ function AppContent() {
           </div>
           <div className="mt-3 flex justify-end gap-2">
             <button
-              onClick={() => {
-                setActiveTab('admin');
-                setGlobalAdminAlert(null);
-              }}
-              className="px-3.5 py-1.5 bg-amber-500 text-slate-950 rounded-xl text-xs font-black hover:bg-amber-400 transition-all flex items-center gap-1 shadow-lg"
+              type="button"
+              onClick={() => handleSelectAdminAlert(globalAdminAlert)}
+              className="px-3.5 py-1.5 bg-amber-500 text-slate-950 rounded-xl text-xs font-black hover:bg-amber-400 transition-all flex items-center gap-1 shadow-lg cursor-pointer"
             >
-              <span>Open SVB Review Portal</span>
+              <span>Open Directly</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -557,6 +757,23 @@ function AppContent() {
         onClose={() => setShowNotifDrawer(false)}
         onMarkAllRead={handleMarkNotificationsRead}
       />
+
+      {user?.role === 'admin' && (
+        <AdminNotificationsDrawer
+          isOpen={showAdminNotifDrawer}
+          alerts={adminAlerts}
+          unreadMessagesCount={unreadSupportMessagesCount}
+          soundMuted={adminSoundMuted}
+          onToggleMute={handleToggleAdminMute}
+          onClose={() => setShowAdminNotifDrawer(false)}
+          onMarkAllRead={handleMarkAllAdminAlertsRead}
+          onSelectAlert={handleSelectAdminAlert}
+          onOpenMessagesDesk={() => {
+            setShowAdminNotifDrawer(false);
+            navigateTo('admin', { subTab: 'support' });
+          }}
+        />
+      )}
 
       <LegalModal
         isOpen={showLegalModal}

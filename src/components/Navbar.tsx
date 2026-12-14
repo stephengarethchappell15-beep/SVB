@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { User } from '../types';
-import { useNavigation } from '../context/NavigationContext';
+import { useNavigation, MainTabType } from '../context/NavigationContext';
 import { BackButton } from './BackButton';
+import { BrandLogo } from './BrandLogo';
 import { 
   Building2, 
   ShieldCheck, 
@@ -25,15 +26,18 @@ import {
   Moon,
   HelpCircle,
   PhoneCall,
-  ChevronLeft
+  ChevronLeft,
+  MessageSquare
 } from 'lucide-react';
 
 interface NavbarProps {
   user: User | null;
-  activeTab: 'home' | 'dashboard' | 'cards' | 'bills' | 'send' | 'withdraw' | 'history' | 'profile' | 'settings' | 'support' | 'admin';
-  setActiveTab: (tab: 'home' | 'dashboard' | 'cards' | 'bills' | 'send' | 'withdraw' | 'history' | 'profile' | 'settings' | 'support' | 'admin') => void;
+  activeTab: MainTabType;
+  setActiveTab: (tab: MainTabType) => void;
   unreadNotifsCount: number;
+  unreadMessagesCount?: number;
   onOpenNotifications: () => void;
+  onOpenMessages?: () => void;
   onLogout: () => void;
   onOpenAuth: () => void;
   theme: 'dark' | 'light';
@@ -45,7 +49,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   setActiveTab,
   unreadNotifsCount,
+  unreadMessagesCount = 0,
   onOpenNotifications,
+  onOpenMessages,
   onLogout,
   onOpenAuth,
   theme,
@@ -78,13 +84,11 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           <button 
             onClick={() => setActiveTab(user ? 'dashboard' : 'home')}
-            className="flex items-center gap-3 group text-left transition-transform hover:opacity-95 focus:outline-none shrink-0"
+            className="flex items-center gap-3 group text-left transition-opacity hover:opacity-95 focus:outline-none shrink-0 cursor-pointer"
+            aria-label="Silicon Valley Bank Home"
           >
-            <img 
-              src={theme === 'dark' ? '/svb-logo.svg' : '/svb-logo-light.svg'} 
-              alt="Silicon Valley Bank - A Division of First Citizens Bank" 
-              className="h-8 sm:h-9 w-auto object-contain"
-            />
+            <BrandLogo variant={theme === 'dark' ? 'dark' : 'light'} compact className="sm:hidden" />
+            <BrandLogo variant={theme === 'dark' ? 'dark' : 'light'} className="hidden sm:inline-flex" />
           </button>
         </div>
 
@@ -136,16 +140,37 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {user ? (
             <>
+              {user.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => (onOpenMessages ? onOpenMessages() : setActiveTab('support'))}
+                  className="relative p-1.5 text-slate-600 hover:text-[#0f2232] rounded-lg hover:bg-slate-100 transition-colors border border-slate-200 cursor-pointer"
+                  title="Unread Client Messages"
+                  aria-label="Unread Client Messages"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  {unreadMessagesCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 bg-cyan-600 text-white text-[10px] font-bold min-w-4 h-4 px-1 rounded-full flex items-center justify-center tabular-nums">
+                      {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
               {/* Notification Bell */}
               <button
+                type="button"
                 onClick={onOpenNotifications}
-                className="relative p-1.5 text-slate-600 hover:text-[#0f2232] rounded-lg hover:bg-slate-100 transition-colors border border-slate-200"
-                title="Account Notifications"
+                className="relative p-1.5 text-slate-600 hover:text-[#0f2232] rounded-lg hover:bg-slate-100 transition-colors border border-slate-200 cursor-pointer"
+                title={user.role === 'admin' ? 'Admin Notification Center' : 'Account Notifications'}
+                aria-label={user.role === 'admin' ? 'Admin Notification Center' : 'Account Notifications'}
               >
                 <Bell className="w-4 h-4" />
                 {unreadNotifsCount > 0 && (
-                  <span className="absolute -top-1 -right-1 bg-[#0284c7] text-white text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
-                    {unreadNotifsCount}
+                  <span className={`absolute -top-1.5 -right-1.5 text-white text-[10px] font-bold min-w-4 h-4 px-1 rounded-full flex items-center justify-center tabular-nums ${
+                    user.role === 'admin' ? 'bg-amber-600' : 'bg-[#0284c7]'
+                  }`}>
+                    {unreadNotifsCount > 99 ? '99+' : unreadNotifsCount}
                   </span>
                 )}
               </button>

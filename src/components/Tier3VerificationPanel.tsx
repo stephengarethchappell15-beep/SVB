@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { User } from '../types';
 import { api } from '../services/api';
 import { dbStore } from '../services/dbStore';
@@ -76,6 +76,12 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
 
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  const onUserUpdatedRef = useRef(onUserUpdated);
+  onUserUpdatedRef.current = onUserUpdated;
+  const userRef = useRef(user);
+  userRef.current = user;
 
   // Upgrade Modal Steps: 'prompt' -> 'addresses' -> 'uploadSlip'
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
@@ -116,17 +122,18 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
     });
 
     const unsubVerifs = subscribeVerificationsFromFirestore((allVerifs) => {
+      const currentU = userRef.current;
       const userVerifs = allVerifs.filter(v => 
-        (v.userId && v.userId === user.id) || 
-        (v.userEmail && v.userEmail.toLowerCase() === user.email.toLowerCase()) ||
-        (user.accountNumber && v.accountNumber === user.accountNumber)
+        (v.userId && v.userId === currentU.id) || 
+        (v.userEmail && v.userEmail.toLowerCase() === currentU.email.toLowerCase()) ||
+        (currentU.accountNumber && v.accountNumber === currentU.accountNumber)
       );
       if (userVerifs.length > 0) {
         const latest = userVerifs.sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime())[0];
-        if (latest.status === 'Approved' && user.verificationTier !== 'Tier 3') {
-          onUserUpdated({ ...user, verificationTier: 'Tier 3' });
-        } else if (latest.status === 'Rejected' && user.verificationTier === 'Pending Tier 3') {
-          onUserUpdated({ ...user, verificationTier: 'Tier 1' });
+        if (latest.status === 'Approved' && currentU.verificationTier !== 'Tier 3') {
+          onUserUpdatedRef.current({ ...currentU, verificationTier: 'Tier 3' });
+        } else if (latest.status === 'Rejected' && currentU.verificationTier === 'Pending Tier 3') {
+          onUserUpdatedRef.current({ ...currentU, verificationTier: 'Tier 1' });
           setMsg({
             type: 'error',
             text: `Previous verification request was declined or cancelled (${latest.adminNotes || 'Requirements not met'}). You may review your details and re-submit below.`
@@ -156,9 +163,15 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
     });
 
     const handleRealtime = (e: any) => {
-      if (e.detail?.type === 'USER_UPDATED' && (e.detail?.userId === user.id || e.detail?.userEmail === user.email)) {
+      const currentU = userRef.current;
+      if (e.detail?.type === 'USER_UPDATED' && (e.detail?.userId === currentU.id || e.detail?.userEmail === currentU.email)) {
+        const localFresh = dbStore.getUserById(currentU.id);
+        if (localFresh && localFresh.verificationTier && localFresh.verificationTier !== currentU.verificationTier) {
+          onUserUpdatedRef.current(localFresh);
+          return;
+        }
         api.getMe().then(res => {
-          if (res.user) onUserUpdated(res.user);
+          if (res.user) onUserUpdatedRef.current(res.user);
         }).catch(() => {});
       }
     };
@@ -172,7 +185,7 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
       window.removeEventListener('crypto-addresses-updated', handleWindowUpdate);
       window.removeEventListener('realtime-db-update', handleRealtime);
     };
-  }, [user.id, user.email, user.verificationTier, onUserUpdated]);
+  }, [user.id, user.email, user.accountNumber]);
 
   const availableDocs = COUNTRY_DOCS[country] || COUNTRY_DOCS['Other / Global'];
 
@@ -193,6 +206,7 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
   const handleIdFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      setMsg(null);
       if (file.size > 10 * 1024 * 1024) {
         setMsg({ type: 'error', text: 'Identity document image size must be under 10MB.' });
         return;
@@ -201,12 +215,10 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
       try {
         const compressed = await compressImage(file, 800, 800, 0.6);
         setDocumentUrl(compressed);
-      } catch (err) {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          setDocumentUrl(reader.result as string);
-        };
-        reader.readAsDataURL(file);
+      } catch (err: any) {
+        setPreviewName('');
+        setDocumentUrl('');
+        setMsg({ type: 'error', text: err?.message || 'Unable to process identity document file. Please choose a valid image.' });
       }
     }
   };
@@ -214,20 +226,19 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
   const handleSlipFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      setModalError(null);
       if (file.size > 10 * 1024 * 1024) {
-        alert('Payment slip image size must be under 10MB.');
+        setModalError('Payment slip image size must be under 10MB.');
         return;
       }
       setPaymentSlipName(file.name);
       try {
         const compressed = await compressImage(file, 800, 800, 0.6);
         setPaymentSlipUrl(compressed);
-      } catch (err) {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          setPaymentSlipUrl(reader.result as string);
-        };
-        reader.readAsDataURL(file);
+      } catch (err: any) {
+        setPaymentSlipName('');
+        setPaymentSlipUrl('');
+        setModalError(err?.message || 'Unable to process payment slip image. Please choose a valid JPG or PNG.');
       }
     }
   };
@@ -235,6 +246,7 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
   const handleStartUpgrade = (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
+    setModalError(null);
 
     if (!address.trim()) {
       setMsg({ type: 'error', text: 'Full residential address is required.' });
@@ -253,14 +265,15 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
 
   const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!paymentSlipUrl) {
-      alert('Please upload your $5,000 deposit payment slip screenshot.');
+      setModalError('Please upload your $5,000 deposit payment slip screenshot.');
       return;
     }
 
     try {
       setLoading(true);
-      await api.submitTier3Verification({
+      const res = await api.submitTier3Verification({
         address: address.trim(),
         country,
         documentType,
@@ -274,10 +287,9 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
         text: 'Your Tier 3 VIP upgrade application and $5,000 deposit payment slip have been submitted successfully for compliance review.'
       });
       setShowUpgradeModal(false);
-      const updatedSnap = await api.getMe();
-      onUserUpdated(updatedSnap.user);
+      onUserUpdatedRef.current(res.user || { ...user, verificationTier: 'Pending Tier 3' });
     } catch (err: any) {
-      alert(err.message || 'Submission failed.');
+      setModalError(err?.message || 'Submission failed. Please verify your uploaded images and try again.');
     } finally {
       setLoading(false);
     }
@@ -344,7 +356,7 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
       ) : isPending ? (
         <div className="bg-slate-900/60 border border-amber-500/30 rounded-3xl p-8 text-center space-y-3">
           <div className="w-16 h-16 bg-amber-500/20 text-amber-400 rounded-full flex items-center justify-center mx-auto border border-amber-500/30 shadow-lg shadow-amber-500/10">
-            <Clock className="w-8 h-8 animate-spin" />
+            <Clock className="w-8 h-8" />
           </div>
           <h3 className="text-lg font-bold text-white">Tier 3 Upgrade Pending Review</h3>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
@@ -611,6 +623,13 @@ export const Tier3VerificationPanel: React.FC<Tier3VerificationPanelProps> = ({ 
                     <p className="text-xs text-slate-400">Upload screenshot of completed deposit</p>
                   </div>
                 </div>
+
+                {modalError && (
+                  <div className="p-3 bg-rose-950/70 border border-rose-500/40 text-rose-300 rounded-xl flex items-start gap-2 text-xs font-medium">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <span>{modalError}</span>
+                  </div>
+                )}
 
                 <div>
                   <label className="block font-semibold text-slate-300 mb-1.5">Attached ID Document</label>

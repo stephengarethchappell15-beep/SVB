@@ -233,7 +233,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 </span>
                 <span className="text-slate-300">·</span>
                 <span className="text-xs font-semibold flex items-center gap-1.5 text-emerald-700">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
                   Active Account (FDIC Insured)
                 </span>
               </div>
@@ -413,7 +413,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 ) : userCards.length > 0 ? (
                   userCards[0].status === 'Active' ? (
                     <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200/60 px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> Active
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Active
                     </span>
                   ) : (
                     <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200/60 px-2.5 py-0.5 rounded-full flex items-center gap-1">
@@ -778,7 +778,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         isStatusApproved(t.status)
                           ? 'bg-emerald-100 text-emerald-800'
                           : isStatusPending(t.status)
-                          ? 'bg-amber-100 text-amber-800 animate-pulse'
+                          ? 'bg-amber-100 text-amber-800'
                           : 'bg-rose-100 text-rose-800'
                       }`}>
                         {t.status}

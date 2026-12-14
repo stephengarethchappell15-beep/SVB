@@ -113,7 +113,7 @@ export const BankingMediaCarousel: React.FC<BankingMediaCarouselProps> = ({
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 border border-cyan-500/30 text-cyan-400 text-xs font-bold shadow-lg backdrop-blur-md">
             <Building2 className="w-3.5 h-3.5 text-cyan-400" />
             <span>Silicon Valley Bank</span>
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
           </div>
 
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-bold text-emerald-400 backdrop-blur-md">

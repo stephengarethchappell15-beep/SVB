@@ -235,7 +235,7 @@ export const BillPayPanel: React.FC<BillPayPanelProps> = ({ user, onRefreshUser,
         setDepositSuccessMsg(null);
       }, 500);
     } catch (err: any) {
-      alert(err.message || 'Failed to submit deposit proof');
+      setError(err.message || 'Failed to submit deposit proof.');
     } finally {
       setSubmittingDeposit(false);
     }
