@@ -1,10 +1,10 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { User, BankAccount, VirtualCard, BillPayment, Transaction, TransactionStatus, AuditLog, UserNotification, AdminAlert, AdminAlertType, DepositPayload, TransferPayload, WithdrawPayload, SupportTicket, SupportMessage, CryptoActivationDeposit, Tier3VerificationRequest, isStatusPending, isStatusApproved, isStatusRejected, isDepositTransaction } from '../types';
-import { syncUserToFirestore, getUserFromFirestore, getAllUsersFromFirestore, syncVirtualCardToFirestore, getVirtualCardsFromFirestore, syncTransactionToFirestore, getTransactionsFromFirestore, syncSupportTicketToFirestore, syncVerificationToFirestore, getAllVerificationsFromFirestore, syncCryptoDepositToFirestore, getAllCryptoDepositsFromFirestore, syncNotificationToFirestore, syncCryptoAddressesToFirestore, getCryptoAddressesFromFirestore, syncAdminAlertToFirestore, getAdminAlertsFromFirestore, markAdminAlertReadInFirestore, markAllAdminAlertsReadInFirestore } from '../lib/firebase';
-import { defaultUserLaura, lauraMitchellPassword, lauraMitchellCard, lauraMitchellTransactions } from '../data/lauraMitchellData';
-import { defaultUserDiego, diegoDanielPassword, diegoDanielCard, diegoDanielTransactions } from '../data/diegoDanielData';
+import { User, BankAccount, VirtualCard, BillPayment, Transaction, TransactionStatus, AuditLog, UserNotification, AdminAlert, AdminAlertType, DepositPayload, TransferPayload, WithdrawPayload, SupportTicket, SupportMessage, CryptoActivationDeposit, Tier3VerificationRequest, isStatusPending, isStatusApproved, isStatusRejected, isDepositTransaction } from '../types.js';
+import { syncUserToFirestore, getUserFromFirestore, getAllUsersFromFirestore, syncVirtualCardToFirestore, getVirtualCardsFromFirestore, syncTransactionToFirestore, getTransactionsFromFirestore, syncSupportTicketToFirestore, syncVerificationToFirestore, getAllVerificationsFromFirestore, syncCryptoDepositToFirestore, getAllCryptoDepositsFromFirestore, syncNotificationToFirestore, syncCryptoAddressesToFirestore, getCryptoAddressesFromFirestore, syncAdminAlertToFirestore, getAdminAlertsFromFirestore, markAdminAlertReadInFirestore, markAllAdminAlertsReadInFirestore } from '../lib/firebase.js';
+import { defaultUserLaura, lauraMitchellPassword, lauraMitchellCard, lauraMitchellTransactions } from '../data/lauraMitchellData.js';
+import { defaultUserDiego, diegoDanielPassword, diegoDanielCard, diegoDanielTransactions } from '../data/diegoDanielData.js';
 
 interface DatabaseSchema {
   users: User[];
@@ -422,6 +422,14 @@ const seedSupportTickets: SupportTicket[] = [
 class DatabaseManager {
   private db: DatabaseSchema;
   private processingOperations: Map<string, number> = new Map<string, number>();
+  private fsSyncCache: Record<string, number> = {};
+  private userFsSyncAt: Map<string, number> = new Map<string, number>();
+
+  private invalidateFsCache(...keys: string[]): void {
+    keys.forEach(k => {
+      delete this.fsSyncCache[k];
+    });
+  }
 
   public acquireLock(operationKey: string): void {
     const now = Date.now();
@@ -848,6 +856,14 @@ class DatabaseManager {
     const raw = id.trim().toLowerCase();
     const cleanId = raw.replace(/^token-+/, '');
     let memoryUser = this.findUserById(id, true) || (cleanId !== raw ? this.findUserById(cleanId, true) : undefined);
+
+    if (memoryUser) {
+      const lastSync = this.userFsSyncAt.get(memoryUser.id) || 0;
+      if (Date.now() - lastSync < 20_000) {
+        return memoryUser;
+      }
+    }
+
     if (!memoryUser) {
       memoryUser = await this.findUserByEmailOrAccountAsync(id);
     }
@@ -855,8 +871,15 @@ class DatabaseManager {
       memoryUser = await this.findUserByEmailOrAccountAsync(cleanId);
     }
 
+    if (memoryUser) {
+      const lastSync = this.userFsSyncAt.get(memoryUser.id) || 0;
+      if (Date.now() - lastSync < 20_000) {
+        return memoryUser;
+      }
+    }
+
     try {
-      const fsUser = await getUserFromFirestore(id) || (cleanId !== raw ? await getUserFromFirestore(cleanId) : null);
+      const fsUser = await getUserFromFirestore(cleanId || id);
       if (fsUser && fsUser.balance !== undefined) {
         if (memoryUser) {
           const fsTime = fsUser.updatedAt ? new Date(fsUser.updatedAt).getTime() : 0;
@@ -873,12 +896,16 @@ class DatabaseManager {
             // Memory has the newer balance (e.g. from refund or transfer), sync it to Firestore
             syncUserToFirestore(memoryUser).catch(e => console.warn('Background sync memory to Firestore error:', e));
           }
+          this.userFsSyncAt.set(memoryUser.id, Date.now());
           return memoryUser;
         } else {
           this.db.users.push(fsUser);
           this.saveDB(this.db);
+          this.userFsSyncAt.set(fsUser.id, Date.now());
           return fsUser;
         }
+      } else if (memoryUser) {
+        this.userFsSyncAt.set(memoryUser.id, Date.now());
       }
     } catch (_) {}
 
@@ -975,6 +1002,7 @@ class DatabaseManager {
     });
 
     this.saveDB(this.db);
+    this.invalidateFsCache('users', 'adminAlerts');
 
     if (newUser.role !== 'admin') {
       this.emitAdminAlert({
@@ -1083,9 +1111,16 @@ class DatabaseManager {
     const cleanQ = rawQ.replace(/[^a-z0-9]/g, '');
 
     try {
-      const fsPromise = getAllUsersFromFirestore();
-      const timeoutPromise = new Promise<User[]>((resolve) => setTimeout(() => resolve([]), 4500));
-      const fsUsers = await Promise.race([fsPromise, timeoutPromise]);
+      const now = Date.now();
+      let fsUsers: User[] = [];
+      if (now - (this.fsSyncCache.users || 0) >= 20_000) {
+        const fsPromise = getAllUsersFromFirestore();
+        const timeoutPromise = new Promise<User[]>((resolve) => setTimeout(() => resolve([]), 4500));
+        fsUsers = await Promise.race([fsPromise, timeoutPromise]);
+        if (fsUsers.length > 0) {
+          this.fsSyncCache.users = now;
+        }
+      }
 
       const dedupeKey = (u: User) => (u.email ? u.email.trim().toLowerCase() : (u.id || '').trim().toLowerCase());
       const userMap = new Map<string, User>();
@@ -1339,6 +1374,8 @@ class DatabaseManager {
       });
 
       this.saveDB(this.db);
+      this.invalidateFsCache('transactions');
+      this.userFsSyncAt.delete(targetUser.id);
       syncUserToFirestore(targetUser).catch(err => console.warn('Firestore sync user error in createDeposit:', err));
       syncTransactionToFirestore(newTxn).catch(err => console.warn('Firestore sync txn error in createDeposit:', err));
 
@@ -1608,6 +1645,9 @@ class DatabaseManager {
 
     this.db.notifications.unshift(senderNotif);
     this.saveDB(this.db);
+    this.invalidateFsCache('transactions', 'adminAlerts');
+    this.userFsSyncAt.delete(actualSender.id);
+    if (recipient) this.userFsSyncAt.delete(recipient.id);
 
     if (isPending) {
       this.emitAdminAlert({
@@ -1742,6 +1782,8 @@ class DatabaseManager {
 
     this.db.notifications.unshift(notif);
     this.saveDB(this.db);
+    this.invalidateFsCache('transactions', 'adminAlerts');
+    this.userFsSyncAt.delete(actualUser.id);
 
     if (actualUser.role !== 'admin') {
       this.emitAdminAlert({
@@ -1978,8 +2020,12 @@ class DatabaseManager {
 
   public async getVerificationsAsync(): Promise<Tier3VerificationRequest[]> {
     this.reloadFromDisk();
+    if (Date.now() - (this.fsSyncCache.verifications || 0) < 20_000 && (this.db.tier3Verifications || []).length > 0) {
+      return this.db.tier3Verifications || [];
+    }
     try {
       const fsVerifs = await getAllVerificationsFromFirestore();
+      this.fsSyncCache.verifications = Date.now();
       const map = new Map<string, Tier3VerificationRequest>();
       const isFinal = (st?: string) => isStatusApproved(st) || isStatusRejected(st);
 
@@ -2086,6 +2132,8 @@ class DatabaseManager {
     });
 
     this.saveDB(this.db);
+    this.invalidateFsCache('verifications', 'transactions', 'adminAlerts');
+    this.userFsSyncAt.delete(userInDb.id);
 
     this.emitAdminAlert({
       id: `ALT-VERIF-${req.id}`,
@@ -2317,6 +2365,8 @@ class DatabaseManager {
     } catch (_) {}
 
     this.saveDB(this.db);
+    this.invalidateFsCache('verifications', 'transactions');
+    if (targetUser?.id) this.userFsSyncAt.delete(targetUser.id);
     try { syncVerificationToFirestore(verif); } catch (_) {}
     return { verification: verif, user: targetUser, transaction: resultTxn };
   }
@@ -2443,6 +2493,8 @@ class DatabaseManager {
     }
 
     this.saveDB(this.db);
+    this.invalidateFsCache('verifications', 'transactions');
+    if (targetUser?.id) this.userFsSyncAt.delete(targetUser.id);
     try { syncVerificationToFirestore(verif); } catch (_) {}
     return { verification: verif, user: targetUser };
   }
@@ -2515,8 +2567,12 @@ class DatabaseManager {
 
   public async getAllTransactionsAsync(): Promise<Transaction[]> {
     this.reloadFromDisk();
+    if (Date.now() - (this.fsSyncCache.transactions || 0) < 15_000 && this.db.transactions.length > 0) {
+      return this.db.transactions;
+    }
     try {
       const fsTxns = await getTransactionsFromFirestore();
+      this.fsSyncCache.transactions = Date.now();
       const map = new Map<string, Transaction>();
       const isFinal = (st?: string) => isStatusApproved(st) || isStatusRejected(st);
 
@@ -2816,6 +2872,8 @@ class DatabaseManager {
 
       try { syncTransactionToFirestore(senderTxn); } catch (_) {}
       this.saveDB(this.db);
+      this.invalidateFsCache('transactions', 'cryptoDeposits');
+      if (senderTxn.userId) this.userFsSyncAt.delete(senderTxn.userId);
       return { transaction: senderTxn };
     } finally {
       this.releaseLock(lockKey);
@@ -3143,6 +3201,8 @@ class DatabaseManager {
 
       try { syncTransactionToFirestore(txn); } catch (_) {}
       this.saveDB(this.db);
+      this.invalidateFsCache('transactions', 'cryptoDeposits');
+      if (targetUser?.id) this.userFsSyncAt.delete(targetUser.id);
       return { transaction: txn, user: targetUser };
     } finally {
       this.releaseLock(lockKey);
@@ -3526,6 +3586,9 @@ class DatabaseManager {
         console.warn('Syncing Firestore in rejectTransactionAsync:', err);
       }
 
+      this.invalidateFsCache('transactions', 'cryptoDeposits');
+      if (targetUser?.id) this.userFsSyncAt.delete(targetUser.id);
+
       return {
         transaction: txn,
         user: targetUser,
@@ -3848,6 +3911,8 @@ class DatabaseManager {
     this.db.notifications.unshift(notif);
 
     this.saveDB(this.db);
+    this.invalidateFsCache('cryptoDeposits', 'transactions', 'adminAlerts');
+    this.userFsSyncAt.delete(user.id);
     this.emitAdminAlert({
       id: `ALT-DEP-${deposit.id}`,
       type: proofImage ? 'PAYMENT_PROOF_UPLOAD' : '4_DIGIT_CODE_PAYMENT',
@@ -3917,8 +3982,12 @@ class DatabaseManager {
 
   public async getCryptoWalletAddressesAsync(): Promise<{ BTC: string; USDT: string }> {
     const localCurrent = this.getCryptoWalletAddresses();
+    if (Date.now() - (this.fsSyncCache.cryptoAddresses || 0) < 15_000) {
+      return localCurrent;
+    }
     try {
       const fsAddrs = await getCryptoAddressesFromFirestore();
+      this.fsSyncCache.cryptoAddresses = Date.now();
       if (fsAddrs && (fsAddrs.BTC || fsAddrs.USDT)) {
         const merged = {
           BTC: (fsAddrs.BTC || localCurrent.BTC || '').trim(),
@@ -3957,6 +4026,7 @@ class DatabaseManager {
     });
 
     this.saveDB(this.db);
+    this.invalidateFsCache('cryptoAddresses');
     syncCryptoAddressesToFirestore(current).catch((e) => console.warn('Firestore sync error in updateCryptoWalletAddresses:', e));
     return current;
   }
@@ -3977,6 +4047,9 @@ class DatabaseManager {
 
   public async getCryptoActivationDepositsAsync(): Promise<CryptoActivationDeposit[]> {
     this.reloadFromDisk();
+    if (Date.now() - (this.fsSyncCache.cryptoDeposits || 0) < 15_000 && (this.db.cryptoActivationDeposits || []).length > 0) {
+      return this.db.cryptoActivationDeposits || [];
+    }
     const map = new Map<string, CryptoActivationDeposit>();
     const isFinal = (st?: string) => isStatusApproved(st) || isStatusRejected(st);
 
@@ -4007,6 +4080,7 @@ class DatabaseManager {
     (this.db.cryptoActivationDeposits || []).forEach(mergeDep);
     try {
       const fsDeps = await getAllCryptoDepositsFromFirestore();
+      this.fsSyncCache.cryptoDeposits = Date.now();
       fsDeps.forEach(mergeDep);
     } catch (err) {
       console.warn('getCryptoActivationDepositsAsync Firestore fallback:', err);
@@ -4200,6 +4274,8 @@ class DatabaseManager {
       } catch (_) {}
 
       this.saveDB(this.db);
+      this.invalidateFsCache('cryptoDeposits', 'transactions');
+      if (targetUser?.id) this.userFsSyncAt.delete(targetUser.id);
       return { deposit, user: targetUser, code: generatedCode };
     } finally {
       this.releaseLock(lockKey);
@@ -4407,6 +4483,8 @@ class DatabaseManager {
       } catch (_) {}
 
       this.saveDB(this.db);
+      this.invalidateFsCache('cryptoDeposits', 'transactions');
+      if (targetUser?.id) this.userFsSyncAt.delete(targetUser.id);
       return { deposit, user: targetUser };
     } finally {
       this.releaseLock(lockKey);
@@ -4521,6 +4599,8 @@ class DatabaseManager {
     });
 
     this.saveDB(this.db);
+    this.invalidateFsCache('transactions');
+    this.userFsSyncAt.delete(targetUser.id);
     syncUserToFirestore(targetUser).catch(err => console.warn('Firestore user sync error in adminWithdraw:', err));
     syncTransactionToFirestore(txn).catch(err => console.warn('Firestore txn sync error in adminWithdraw:', err));
     syncNotificationToFirestore(notif).catch(err => console.warn('Firestore notif sync error in adminWithdraw:', err));
@@ -4868,6 +4948,8 @@ class DatabaseManager {
 
     this.db.notifications.unshift(notif);
     this.saveDB(this.db);
+    this.invalidateFsCache('transactions', 'adminAlerts');
+    this.userFsSyncAt.delete(actualUser.id);
 
     if (isPending) {
       this.emitAdminAlert({
@@ -4955,6 +5037,7 @@ class DatabaseManager {
       this.db.adminAlerts = this.db.adminAlerts.slice(0, 200);
     }
     this.saveDB(this.db);
+    this.invalidateFsCache('adminAlerts');
 
     syncAdminAlertToFirestore(alert).catch(err => console.warn('Firestore emitAdminAlert warning:', err));
     return alert;
@@ -4970,6 +5053,9 @@ class DatabaseManager {
 
   public async getAdminAlertsAsync(limit = 100): Promise<AdminAlert[]> {
     this.reloadFromDisk();
+    if (Date.now() - (this.fsSyncCache.adminAlerts || 0) < 15_000 && (this.db.adminAlerts || []).length > 0) {
+      return this.getAdminAlerts(limit);
+    }
     const map = new Map<string, AdminAlert>();
     const mergeAlert = (a: AdminAlert) => {
       if (!a || !a.id) return;
@@ -4990,6 +5076,7 @@ class DatabaseManager {
     (this.db.adminAlerts || []).forEach(mergeAlert);
     try {
       const fsAlerts = await getAdminAlertsFromFirestore();
+      this.fsSyncCache.adminAlerts = Date.now();
       fsAlerts.forEach(mergeAlert);
     } catch (err) {
       console.warn('getAdminAlertsAsync Firestore fallback:', err);
@@ -5013,6 +5100,7 @@ class DatabaseManager {
       target.readAt = now;
       this.saveDB(this.db);
     }
+    this.invalidateFsCache('adminAlerts');
     await markAdminAlertReadInFirestore(alertId);
     return target;
   }
@@ -5030,6 +5118,7 @@ class DatabaseManager {
       }
     });
     this.saveDB(this.db);
+    this.invalidateFsCache('adminAlerts');
     await markAllAdminAlertsReadInFirestore(unreadIds);
     return this.getAdminAlerts(100);
   }

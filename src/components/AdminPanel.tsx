@@ -503,36 +503,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSysTxns(merged);
     });
 
+    let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleBgRefresh = (includeCrypto = false) => {
+      if (realtimeTimer) clearTimeout(realtimeTimer);
+      realtimeTimer = setTimeout(() => {
+        fetchSysTxns(true);
+        if (includeCrypto) fetchCryptoDeposits();
+      }, 350);
+    };
+
     // 5. Subscribe to Instant Admin Alerts
     const unsubAlerts = subscribeAdminAlerts((newAlert) => {
       setLiveAlerts(prev => [newAlert, ...prev.filter(a => a.id !== newAlert.id).slice(0, 29)]);
       if (newAlert.type === 'PENDING_TRANSACTION' || newAlert.type === '4_DIGIT_CODE_PAYMENT' || newAlert.type === 'PAYMENT_PROOF_UPLOAD') {
-        fetchSysTxns(true);
-        fetchCryptoDeposits();
+        scheduleBgRefresh(true);
       }
     });
 
     // 6. Subscribe to cross-tab / same-tab Realtime Bus updates
     const unsubRealtime = subscribeRealtimeUpdates((event) => {
       if (event.type === 'TRANSACTION_UPDATED' || event.type === 'DEPOSIT_UPDATED' || event.type === 'USER_UPDATED') {
-        fetchSysTxns(true);
-        fetchCryptoDeposits();
+        scheduleBgRefresh(event.type === 'DEPOSIT_UPDATED');
       }
     });
 
-    // 7. Periodic silent background sync every 15s for pending transactions reliability
-    const syncTimer = setInterval(() => {
-      fetchSysTxns(true);
-    }, 15000);
-
     return () => {
+      if (realtimeTimer) clearTimeout(realtimeTimer);
       unsubUsers();
       unsubCrypto();
       unsubVerifs();
       unsubTxns();
       unsubAlerts();
       unsubRealtime();
-      clearInterval(syncTimer);
     };
   }, []);
 
@@ -548,10 +550,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [searchQuery]);
 
   useEffect(() => {
-    if (subTab === 'pending' || subTab === 'withdraw') fetchSysTxns(sysTxns.length > 0);
-    if (subTab === 'crypto') fetchCryptoDeposits();
-    if (subTab === 'verifications') fetchVerifications();
-    if (subTab === 'users') fetchUsers(searchQuery);
+    if ((subTab === 'pending' || subTab === 'withdraw') && sysTxns.length === 0) fetchSysTxns(false);
+    if (subTab === 'crypto' && cryptoDeposits.length === 0) fetchCryptoDeposits();
+    if (subTab === 'verifications' && verifications.length === 0) fetchVerifications();
+    if (subTab === 'users' && allUsers.length === 0) fetchUsers(searchQuery);
   }, [subTab]);
 
   const handleApproveVerif = async (verifId: string) => {

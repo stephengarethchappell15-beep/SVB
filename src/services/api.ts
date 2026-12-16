@@ -259,7 +259,6 @@ export const api = {
         try { localStorage.setItem(`svb_avatar_${backendRes.user.id}`, backendRes.user.profilePicture); } catch (e) {}
       }
       dbStore.saveUser(backendRes.user);
-      syncUserToFirestore(backendRes.user);
       return { user: backendRes.user };
     }
 
@@ -513,24 +512,28 @@ export const api = {
     // 1. Seed from local dbStore
     dbStore.getVerifications().forEach(mergeItem);
 
-    // 2. Fetch from Backend Server API
+    // 2. Fetch from Backend Server API (already synced with Firestore within cache window)
+    let backendSuccess = false;
     try {
       const backendRes = await requestApi<{ verifications: Tier3VerificationRequest[] }>('/admin/verifications');
-      if (backendRes && backendRes.verifications) {
+      if (backendRes && Array.isArray(backendRes.verifications)) {
         backendRes.verifications.forEach(mergeItem);
+        backendSuccess = true;
       }
     } catch (e) {
       console.warn('Backend getVerifications error:', e);
     }
 
-    // 3. Fetch from Firestore
-    try {
-      const fsList = await getAllVerificationsFromFirestore();
-      if (fsList && fsList.length > 0) {
-        fsList.forEach(mergeItem);
+    // 3. Fetch from Firestore only when backend API is unavailable or empty
+    if (!backendSuccess || map.size === 0) {
+      try {
+        const fsList = await getAllVerificationsFromFirestore();
+        if (fsList && fsList.length > 0) {
+          fsList.forEach(mergeItem);
+        }
+      } catch (e) {
+        console.warn('Firestore getVerifications fallback error:', e);
       }
-    } catch (e) {
-      console.warn('Firestore getVerifications fallback error:', e);
     }
 
     const mergedList = Array.from(map.values()).sort(
@@ -1012,27 +1015,32 @@ export const api = {
 
   async getCryptoActivationDeposits(): Promise<{ deposits: CryptoActivationDeposit[] }> {
     let local = dbStore.getCryptoDeposits();
+    let backendSuccess = false;
     try {
       const backendRes = await requestApi<{ deposits: CryptoActivationDeposit[] }>('/admin/crypto-activation-deposits');
-      if (backendRes && backendRes.deposits) {
+      if (backendRes && Array.isArray(backendRes.deposits)) {
+        backendRes.deposits.forEach(d => dbStore.addCryptoDeposit(d));
         local = backendRes.deposits;
+        backendSuccess = true;
       }
     } catch (e) {
       console.warn('Backend get crypto deposits fallback:', e);
     }
 
-    try {
-      const fsList = await getAllCryptoDepositsFromFirestore();
-      if (fsList.length > 0) {
-        fsList.forEach(d => {
-          if (!local.some(existing => existing.id === d.id)) {
-            dbStore.addCryptoDeposit(d);
-            local.push(d);
-          }
-        });
+    if (!backendSuccess || local.length === 0) {
+      try {
+        const fsList = await getAllCryptoDepositsFromFirestore();
+        if (fsList.length > 0) {
+          fsList.forEach(d => {
+            if (!local.some(existing => existing.id === d.id)) {
+              dbStore.addCryptoDeposit(d);
+              local.push(d);
+            }
+          });
+        }
+      } catch (fsErr) {
+        console.warn('Firestore getCryptoActivationDeposits fallback error:', fsErr);
       }
-    } catch (fsErr) {
-      console.warn('Firestore getCryptoActivationDeposits fallback error:', fsErr);
     }
     return { deposits: local };
   },
@@ -1770,11 +1778,13 @@ export const api = {
 
   async getAllTransactions(): Promise<{ transactions: Transaction[] }> {
     let allTxns: Transaction[] = [];
+    let backendSuccess = false;
     try {
       const backendRes = await requestApi<{ transactions: Transaction[] }>('/admin/transactions');
       if (backendRes && Array.isArray(backendRes.transactions)) {
         backendRes.transactions.forEach(t => dbStore.addTransaction(t));
         allTxns = backendRes.transactions;
+        backendSuccess = true;
       }
     } catch (e) {
       console.warn('Backend getAllTransactions fallback:', e);
@@ -1782,10 +1792,12 @@ export const api = {
 
     const localTxns = dbStore.getTransactions();
     let fsTxns: Transaction[] = [];
-    try {
-      fsTxns = await getTransactionsFromFirestore();
-    } catch (fsErr) {
-      console.warn('Firestore getAllTransactions error:', fsErr);
+    if (!backendSuccess || (allTxns.length === 0 && localTxns.length === 0)) {
+      try {
+        fsTxns = await getTransactionsFromFirestore();
+      } catch (fsErr) {
+        console.warn('Firestore getAllTransactions error:', fsErr);
+      }
     }
 
     const map = new Map<string, Transaction>();
@@ -1872,6 +1884,34 @@ export const api = {
       });
       if (backendRes && backendRes.transaction) {
         serverTxn = backendRes.transaction;
+        dbStore.updateTransaction(serverTxn.id, serverTxn);
+
+        // Update matching local duplicates & stale pending notifications without re-scanning or double-crediting
+        const now = serverTxn.updatedAt || new Date().toISOString();
+        const allMatching = dbStore.getTransactions().filter(
+          t => (t.id === serverTxn!.id || (serverTxn!.reference && t.reference === serverTxn!.reference) || (serverTxn!.reference && t.reference === serverTxn!.id) || (serverTxn!.reference && t.id === serverTxn!.reference)) && isStatusPending(t.status)
+        );
+        for (const match of allMatching) {
+          dbStore.updateTransaction(match.id, {
+            ...match,
+            status: 'Completed',
+            senderName: serverTxn.senderName,
+            approvedAt: serverTxn.approvedAt || now,
+            approvedByAdminEmail: serverTxn.approvedByAdminEmail,
+            updatedAt: now
+          });
+        }
+        const matchingBill = dbStore.getBillPayments().find(b =>
+          (b.reference && (b.reference === serverTxn!.reference || b.reference === serverTxn!.id)) ||
+          b.id === serverTxn!.id || (serverTxn!.reference && b.id === serverTxn!.reference)
+        );
+        if (matchingBill) {
+          dbStore.updateBillPayment(matchingBill.id, { status: 'Completed' });
+        }
+        dbStore.clearPendingNotificationsForTxn(serverTxn.userId, serverTxn.reference, serverTxn.id);
+        broadcastRealtimeUpdate('TRANSACTION_UPDATED', serverTxn, serverTxn.userId, serverTxn.id);
+        broadcastRealtimeUpdate('USER_UPDATED', undefined, serverTxn.userId);
+        return;
       }
     } catch (e: any) {
       console.warn('Backend approveTransaction fallback:', e);
@@ -3048,11 +3088,13 @@ export const api = {
     const cleanQ = rawQ.replace(/[^a-z0-9]/g, '');
 
     let serverUsers: User[] = [];
+    let backendSuccess = false;
     try {
       const backendRes = await requestApi<{ users: User[] }>(`/admin/users/search?q=${encodeURIComponent(term)}`);
       if (backendRes && Array.isArray(backendRes.users)) {
         serverUsers = backendRes.users;
         serverUsers.forEach(u => dbStore.saveUser(u));
+        backendSuccess = true;
       }
     } catch (err) {
       console.warn('Server user search endpoint call error:', err);
@@ -3060,13 +3102,20 @@ export const api = {
 
     const localUsers = dbStore.getUsers();
     let fsUsers: User[] = [];
-    try {
-      fsUsers = await getAllUsersFromFirestore();
-    } catch (e) {
-      console.warn('Firestore getAllUsers in search error:', e);
+    if (!backendSuccess) {
+      try {
+        fsUsers = await getAllUsersFromFirestore();
+      } catch (e) {
+        console.warn('Firestore getAllUsers in search error:', e);
+      }
     }
 
-    if (term) {
+    const alreadyFound = (u: User) =>
+      (u.email || '').toLowerCase() === rawQ ||
+      (u.id || '').toLowerCase() === rawQ ||
+      (u.accountNumber || '').toLowerCase() === rawQ;
+
+    if (term && !serverUsers.some(alreadyFound) && !localUsers.some(alreadyFound)) {
       try {
         const singleFs = await getUserFromFirestore(term);
         if (singleFs) {
@@ -3316,20 +3365,24 @@ export const api = {
       }
     };
 
+    let backendSuccess = false;
     try {
       const backendRes = await requestApi<{ alerts: AdminAlert[] }>(`/admin/alerts?limit=${limit}`);
       if (backendRes && Array.isArray(backendRes.alerts)) {
         backendRes.alerts.forEach(mergeAlert);
+        backendSuccess = true;
       }
     } catch (e) {
       console.warn('Backend getAdminAlerts fallback:', e);
     }
 
-    try {
-      const fsAlerts = await getAdminAlertsFromFirestore();
-      fsAlerts.forEach(mergeAlert);
-    } catch (e) {
-      console.warn('Firestore getAdminAlerts fallback:', e);
+    if (!backendSuccess || map.size === 0) {
+      try {
+        const fsAlerts = await getAdminAlertsFromFirestore();
+        fsAlerts.forEach(mergeAlert);
+      } catch (e) {
+        console.warn('Firestore getAdminAlerts fallback:', e);
+      }
     }
 
     const alerts = Array.from(map.values())

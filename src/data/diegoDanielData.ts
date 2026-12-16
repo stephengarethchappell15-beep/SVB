@@ -1,4 +1,4 @@
-import { User, Transaction, VirtualCard, TransactionType } from '../types';
+import { User, Transaction, VirtualCard, TransactionType } from '../types.js';
 
 /**
  * Customer Account: Diego Daniel

@@ -1,4 +1,4 @@
-import { User, Transaction, VirtualCard } from '../types';
+import { User, Transaction, VirtualCard } from '../types.js';
 
 /**
  * Customer Account: Laura Mitchell

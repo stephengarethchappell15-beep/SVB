@@ -1,19 +1,28 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { 
-  getFirestore, 
-  doc, 
-  setDoc, 
-  getDoc, 
-  getDocFromServer,
-  getDocs, 
-  collection, 
-  query, 
+import {
+  getFirestore,
+  doc,
+  setDoc,
+  getDoc,
+  getDocs,
+  collection,
+  query,
   where,
+  limit,
   deleteDoc,
   onSnapshot
 } from 'firebase/firestore';
-import config from '../../firebase-applet-config.json';
-import { User, VirtualCard, CryptoActivationDeposit, Tier3VerificationRequest, Transaction, SupportTicket, UserNotification, AdminAlert } from '../types';
+import config from '../../firebase-applet-config.json' with { type: 'json' };
+import {
+  User,
+  VirtualCard,
+  CryptoActivationDeposit,
+  Tier3VerificationRequest,
+  Transaction,
+  SupportTicket,
+  UserNotification,
+  AdminAlert
+} from '../types.js';
 
 // Helper to safely get config values across Vite client and Node server
 const getEnvVal = (key: string): string => {
@@ -45,6 +54,49 @@ const firebaseConfig = {
 // Initialize Firebase App & Firestore
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 export const db = getFirestore(app, firebaseConfig.databaseId);
+
+export const FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.databaseId}/data?openUpgradeDialog=true`;
+
+let firestoreReadQuotaBlockedUntil = 0;
+const quotaListeners = new Set<(exceeded: boolean) => void>();
+
+export function isFirestoreQuotaExceeded(): boolean {
+  return Date.now() < firestoreReadQuotaBlockedUntil;
+}
+
+export function subscribeFirestoreQuotaStatus(callback: (exceeded: boolean) => void): () => void {
+  quotaListeners.add(callback);
+  if (isFirestoreQuotaExceeded()) {
+    callback(true);
+  }
+  return () => {
+    quotaListeners.delete(callback);
+  };
+}
+
+function markFirestoreHealthy(): void {
+  if (firestoreReadQuotaBlockedUntil > 0) {
+    firestoreReadQuotaBlockedUntil = 0;
+    quotaListeners.forEach(cb => cb(false));
+  }
+}
+
+function handleFirestoreReadError(context: string, err: any): void {
+  const code = err?.code || '';
+  const msg = String(err?.message || err || '');
+  if (code === 'resource-exhausted' || msg.toLowerCase().includes('quota exceeded')) {
+    const alreadyBlocked = isFirestoreQuotaExceeded();
+    firestoreReadQuotaBlockedUntil = Date.now() + 60_000;
+    if (!alreadyBlocked) {
+      console.error(
+        `[Firestore Quota Exceeded] ${context}: ${msg}. Monitor or upgrade database at: ${FIRESTORE_UPGRADE_URL}`
+      );
+      quotaListeners.forEach(cb => cb(true));
+    }
+    return;
+  }
+  console.warn(`${context}:`, err);
+}
 
 /**
  * Recursively strips undefined fields from objects/arrays to prevent Firestore serialization errors
@@ -82,26 +134,23 @@ export async function syncUserToFirestore(user: User, password?: string, options
       ...user,
       fullName: resolvedFullName,
       email: cleanEmail,
-      updatedAt: new Date().toISOString(),
+      updatedAt: user.updatedAt || new Date().toISOString(),
       ...(password ? { password } : {})
     });
 
-    // Save under primary user ID doc
+    const writes: Promise<any>[] = [];
     if (user.id) {
-      await setDoc(doc(db, 'users', user.id), payload, { merge: true });
+      writes.push(setDoc(doc(db, 'users', user.id), payload, { merge: true }));
     }
-
-    // Save under email lookup doc
-    await setDoc(doc(db, 'users_by_email', cleanEmail), payload, { merge: true });
-
-    // Save under accountNumber lookup doc if present
+    writes.push(setDoc(doc(db, 'users_by_email', cleanEmail), payload, { merge: true }));
     if (user.accountNumber) {
       const cleanAcc = user.accountNumber.replace(/[^0-9]/g, '');
-      await setDoc(doc(db, 'users_by_account', user.accountNumber), payload, { merge: true });
-      if (cleanAcc) {
-        await setDoc(doc(db, 'users_by_account', cleanAcc), payload, { merge: true });
+      writes.push(setDoc(doc(db, 'users_by_account', user.accountNumber), payload, { merge: true }));
+      if (cleanAcc && cleanAcc !== user.accountNumber) {
+        writes.push(setDoc(doc(db, 'users_by_account', cleanAcc), payload, { merge: true }));
       }
     }
+    await Promise.all(writes);
     return true;
   } catch (err) {
     console.warn('Firestore user sync warning:', err);
@@ -115,15 +164,19 @@ export async function syncUserToFirestore(user: User, password?: string, options
 /**
  * Get user by email or account number or ID from Firestore
  */
-export async function getUserFromFirestore(identifier: string): Promise<User | null> {
-  if (!identifier) return null;
+export async function getUserFromFirestore(
+  identifier: string,
+  options?: { allowFullScan?: boolean }
+): Promise<User | null> {
+  if (!identifier || isFirestoreQuotaExceeded()) return null;
   const raw = identifier.trim().toLowerCase();
   const cleanId = raw.replace(/^token-+/, '');
   const cleanNum = cleanId.replace(/[^0-9]/g, '');
 
   try {
-    // 1. Check direct doc lookups
+    // 1. Check direct doc lookups (1 read each, short-circuit on first hit)
     const byIdSnap = await getDoc(doc(db, 'users', identifier));
+    markFirestoreHealthy();
     if (byIdSnap.exists()) return byIdSnap.data() as User;
 
     if (cleanId !== identifier) {
@@ -131,79 +184,76 @@ export async function getUserFromFirestore(identifier: string): Promise<User | n
       if (byCleanIdSnap.exists()) return byCleanIdSnap.data() as User;
     }
 
-    const byEmailSnap = await getDoc(doc(db, 'users_by_email', raw));
-    if (byEmailSnap.exists()) return byEmailSnap.data() as User;
-    if (cleanId !== raw) {
-      const byCleanEmailSnap = await getDoc(doc(db, 'users_by_email', cleanId));
-      if (byCleanEmailSnap.exists()) return byCleanEmailSnap.data() as User;
+    if (raw.includes('@')) {
+      const byEmailSnap = await getDoc(doc(db, 'users_by_email', raw));
+      if (byEmailSnap.exists()) return byEmailSnap.data() as User;
+      if (cleanId !== raw) {
+        const byCleanEmailSnap = await getDoc(doc(db, 'users_by_email', cleanId));
+        if (byCleanEmailSnap.exists()) return byCleanEmailSnap.data() as User;
+      }
     }
 
-    const byAccSnap = await getDoc(doc(db, 'users_by_account', identifier));
-    if (byAccSnap.exists()) return byAccSnap.data() as User;
+    if (cleanNum.length >= 6) {
+      const byAccSnap = await getDoc(doc(db, 'users_by_account', identifier));
+      if (byAccSnap.exists()) return byAccSnap.data() as User;
 
-    if (cleanNum) {
-      const byCleanAccSnap = await getDoc(doc(db, 'users_by_account', cleanNum));
-      if (byCleanAccSnap.exists()) return byCleanAccSnap.data() as User;
+      if (cleanNum !== identifier) {
+        const byCleanAccSnap = await getDoc(doc(db, 'users_by_account', cleanNum));
+        if (byCleanAccSnap.exists()) return byCleanAccSnap.data() as User;
+      }
     }
 
-    // 2. Query collection fallback
+    // 2. Targeted collection query fallback (bounded with limit(1))
     const usersRef = collection(db, 'users');
-    const qEmail = query(usersRef, where('email', '==', raw));
-    const snapEmail = await getDocs(qEmail);
-    if (!snapEmail.empty) return snapEmail.docs[0].data() as User;
-
-    if (cleanId !== raw) {
-      const qCleanEmail = query(usersRef, where('email', '==', cleanId));
-      const snapCleanEmail = await getDocs(qCleanEmail);
-      if (!snapCleanEmail.empty) return snapCleanEmail.docs[0].data() as User;
+    if (raw.includes('@')) {
+      const snapEmail = await getDocs(query(usersRef, where('email', '==', raw), limit(1)));
+      if (!snapEmail.empty) return snapEmail.docs[0].data() as User;
     }
 
-    const qAcc = query(usersRef, where('accountNumber', '==', identifier));
-    const snapAcc = await getDocs(qAcc);
-    if (!snapAcc.empty) return snapAcc.docs[0].data() as User;
-
-    if (cleanNum) {
-      const qCleanAcc = query(usersRef, where('accountNumber', '==', cleanNum));
-      const snapCleanAcc = await getDocs(qCleanAcc);
-      if (!snapCleanAcc.empty) return snapCleanAcc.docs[0].data() as User;
+    if (cleanNum.length >= 6) {
+      const snapAcc = await getDocs(query(usersRef, where('accountNumber', '==', cleanNum), limit(1)));
+      if (!snapAcc.empty) return snapAcc.docs[0].data() as User;
     }
 
-    // 3. Complete scan fallback
-    const allUsers = await getAllUsersFromFirestore();
-    const matched = allUsers.find(u => {
-      if (!u) return false;
-      const emailClean = (u.email || '').trim().toLowerCase();
-      const accRaw = (u.accountNumber || '').trim().toLowerCase();
-      const accClean = accRaw.replace(/[^0-9]/g, '');
-      const uid = (u.id || '').trim().toLowerCase();
+    // 3. Full scan ONLY when explicitly requested (never on routine auth lookups)
+    if (options?.allowFullScan) {
+      const allUsers = await getAllUsersFromFirestore();
+      const matched = allUsers.find(u => {
+        if (!u) return false;
+        const emailClean = (u.email || '').trim().toLowerCase();
+        const accRaw = (u.accountNumber || '').trim().toLowerCase();
+        const accClean = accRaw.replace(/[^0-9]/g, '');
+        const uid = (u.id || '').trim().toLowerCase();
 
-      return (
-        emailClean === raw ||
-        emailClean === cleanId ||
-        accRaw === raw ||
-        accRaw === cleanId ||
-        (cleanNum.length > 0 && accClean === cleanNum) ||
-        uid === raw ||
-        uid === cleanId
-      );
-    });
-
-    if (matched) return matched;
+        return (
+          emailClean === raw ||
+          emailClean === cleanId ||
+          accRaw === raw ||
+          accRaw === cleanId ||
+          (cleanNum.length > 0 && accClean === cleanNum) ||
+          uid === raw ||
+          uid === cleanId
+        );
+      });
+      if (matched) return matched;
+    }
   } catch (err) {
-    console.warn('Firestore user fetch error:', err);
+    handleFirestoreReadError('Firestore user fetch error', err);
   }
 
   return null;
 }
 
 /**
- * Get all users from Firestore
+ * Get all users from Firestore (bounded)
  */
 export async function getAllUsersFromFirestore(): Promise<User[]> {
+  if (isFirestoreQuotaExceeded()) return [];
   const userMap = new Map<string, User>();
 
   try {
-    const snap = await getDocs(collection(db, 'users'));
+    const snap = await getDocs(query(collection(db, 'users'), limit(300)));
+    markFirestoreHealthy();
     snap.forEach((d) => {
       if (d.exists()) {
         const data = d.data() as User;
@@ -213,21 +263,24 @@ export async function getAllUsersFromFirestore(): Promise<User[]> {
       }
     });
   } catch (err) {
-    console.warn('Firestore getAllUsers main collection error:', err);
+    handleFirestoreReadError('Firestore getAllUsers main collection error', err);
   }
 
-  try {
-    const emailSnap = await getDocs(collection(db, 'users_by_email'));
-    emailSnap.forEach((d) => {
-      if (d.exists()) {
-        const data = d.data() as User;
-        if (data && data.email && !userMap.has(data.email.toLowerCase())) {
-          userMap.set(data.email.toLowerCase(), data);
+  if (userMap.size === 0 && !isFirestoreQuotaExceeded()) {
+    try {
+      const emailSnap = await getDocs(query(collection(db, 'users_by_email'), limit(300)));
+      markFirestoreHealthy();
+      emailSnap.forEach((d) => {
+        if (d.exists()) {
+          const data = d.data() as User;
+          if (data && data.email && !userMap.has(data.email.toLowerCase())) {
+            userMap.set(data.email.toLowerCase(), data);
+          }
         }
-      }
-    });
-  } catch (err) {
-    console.warn('Firestore getAllUsers email collection error:', err);
+      });
+    } catch (err) {
+      handleFirestoreReadError('Firestore getAllUsers email collection error', err);
+    }
   }
 
   return Array.from(userMap.values());
@@ -253,17 +306,18 @@ export async function syncVirtualCardToFirestore(card: VirtualCard): Promise<voi
  * Fetch Virtual Cards for a user from Firestore
  */
 export async function getVirtualCardsFromFirestore(userId: string): Promise<VirtualCard[]> {
-  if (!userId) return [];
+  if (!userId || isFirestoreQuotaExceeded()) return [];
   try {
-    const q = query(collection(db, 'virtual_cards'), where('userId', '==', userId));
+    const q = query(collection(db, 'virtual_cards'), where('userId', '==', userId), limit(50));
     const snap = await getDocs(q);
+    markFirestoreHealthy();
     const cards: VirtualCard[] = [];
     snap.forEach((d) => {
       if (d.exists()) cards.push(d.data() as VirtualCard);
     });
     return cards;
   } catch (err) {
-    console.warn('Firestore getVirtualCards error:', err);
+    handleFirestoreReadError('Firestore getVirtualCards error', err);
     return [];
   }
 }
@@ -299,17 +353,14 @@ export async function syncCryptoAddressesToFirestore(
 }
 
 /**
- * Get Global Crypto Wallet Deposit Addresses directly from Firestore server (bypassing stale cache)
+ * Get Global Crypto Wallet Deposit Addresses from Firestore
  */
 export async function getCryptoAddressesFromFirestore(): Promise<{ BTC: string; USDT: string } | null> {
+  if (isFirestoreQuotaExceeded()) return null;
   const docRef = doc(db, 'config', 'crypto_addresses');
   try {
-    let snap;
-    try {
-      snap = await getDocFromServer(docRef);
-    } catch (serverErr) {
-      snap = await getDoc(docRef);
-    }
+    const snap = await getDoc(docRef);
+    markFirestoreHealthy();
     if (snap.exists()) {
       const data = snap.data();
       if (data && (data.BTC || data.USDT)) {
@@ -320,7 +371,7 @@ export async function getCryptoAddressesFromFirestore(): Promise<{ BTC: string; 
       }
     }
   } catch (err) {
-    console.warn('Firestore getCryptoAddressesFromFirestore error:', err);
+    handleFirestoreReadError('Firestore getCryptoAddressesFromFirestore error', err);
   }
   return null;
 }
@@ -334,6 +385,7 @@ export function subscribeCryptoAddressesFromFirestore(
 ): () => void {
   try {
     const unsub = onSnapshot(doc(db, 'config', 'crypto_addresses'), (snap) => {
+      markFirestoreHealthy();
       if (snap.exists()) {
         const data = snap.data();
         if (data && (data.BTC || data.USDT)) {
@@ -344,7 +396,7 @@ export function subscribeCryptoAddressesFromFirestore(
         }
       }
     }, (err) => {
-      console.warn('Firestore subscribeCryptoAddresses error:', err);
+      handleFirestoreReadError('Firestore subscribeCryptoAddresses error', err);
       if (onError) onError(err);
     });
     return unsub;
@@ -375,15 +427,17 @@ export async function syncCryptoDepositToFirestore(deposit: CryptoActivationDepo
  * Get all Crypto Activation Deposits from Firestore for admin queue
  */
 export async function getAllCryptoDepositsFromFirestore(): Promise<CryptoActivationDeposit[]> {
+  if (isFirestoreQuotaExceeded()) return [];
   try {
-    const snap = await getDocs(collection(db, 'crypto_activation_deposits'));
+    const snap = await getDocs(query(collection(db, 'crypto_activation_deposits'), limit(150)));
+    markFirestoreHealthy();
     const list: CryptoActivationDeposit[] = [];
     snap.forEach((d) => {
       if (d.exists()) list.push(d.data() as CryptoActivationDeposit);
     });
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   } catch (err) {
-    console.warn('Firestore getAllCryptoDeposits error:', err);
+    handleFirestoreReadError('Firestore getAllCryptoDeposits error', err);
     return [];
   }
 }
@@ -419,15 +473,17 @@ export async function syncVerificationToFirestore(verif: Tier3VerificationReques
  * Get all Tier 3 Verification Requests from Firestore for admin queue
  */
 export async function getAllVerificationsFromFirestore(): Promise<Tier3VerificationRequest[]> {
+  if (isFirestoreQuotaExceeded()) return [];
   try {
-    const snap = await getDocs(collection(db, 'tier3_verifications'));
+    const snap = await getDocs(query(collection(db, 'tier3_verifications'), limit(150)));
+    markFirestoreHealthy();
     const list: Tier3VerificationRequest[] = [];
     snap.forEach((d) => {
       if (d.exists()) list.push(d.data() as Tier3VerificationRequest);
     });
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   } catch (err) {
-    console.warn('Firestore getAllVerifications error:', err);
+    handleFirestoreReadError('Firestore getAllVerifications error', err);
     return [];
   }
 }
@@ -459,17 +515,16 @@ export async function syncTransactionToFirestore(txn: Transaction, options?: { t
 }
 
 /**
- * Get Transactions for user from Firestore
+ * Get Transactions for user or admin from Firestore (bounded)
  */
 export async function getTransactionsFromFirestore(userId?: string): Promise<Transaction[]> {
+  if (isFirestoreQuotaExceeded()) return [];
   try {
-    let q;
-    if (userId) {
-      q = query(collection(db, 'transactions'), where('userId', '==', userId));
-    } else {
-      q = collection(db, 'transactions');
-    }
+    const q = userId
+      ? query(collection(db, 'transactions'), where('userId', '==', userId), limit(250))
+      : query(collection(db, 'transactions'), limit(500));
     const snap = await getDocs(q);
+    markFirestoreHealthy();
     const list: Transaction[] = [];
     snap.forEach((d) => {
       if (d.exists()) {
@@ -479,7 +534,7 @@ export async function getTransactionsFromFirestore(userId?: string): Promise<Tra
     });
     return list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
   } catch (err) {
-    console.warn('Firestore getTransactions error:', err);
+    handleFirestoreReadError('Firestore getTransactions error', err);
     return [];
   }
 }
@@ -493,22 +548,24 @@ export function subscribeUserFromFirestore(userId: string | undefined, email: st
   try {
     if (userId) {
       const u1 = onSnapshot(doc(db, 'users', userId), (snap) => {
+        markFirestoreHealthy();
         if (snap.exists()) {
           const data = snap.data() as User;
           if (data && data.email) callback(data);
         }
-      }, (err) => console.warn('User snapshot error:', err));
+      }, (err) => handleFirestoreReadError('User snapshot error', err));
       unsubs.push(u1);
     }
 
-    if (email) {
+    if (email && !userId) {
       const cleanEmail = email.trim().toLowerCase();
       const u2 = onSnapshot(doc(db, 'users_by_email', cleanEmail), (snap) => {
+        markFirestoreHealthy();
         if (snap.exists()) {
           const data = snap.data() as User;
           if (data && data.email) callback(data);
         }
-      }, (err) => console.warn('User by email snapshot error:', err));
+      }, (err) => handleFirestoreReadError('User by email snapshot error', err));
       unsubs.push(u2);
     }
   } catch (err) {
@@ -521,18 +578,16 @@ export function subscribeUserFromFirestore(userId: string | undefined, email: st
 }
 
 /**
- * Subscribe to real-time Transactions snapshot updates from Firestore
+ * Subscribe to real-time Transactions snapshot updates from Firestore (bounded)
  */
 export function subscribeTransactionsFromFirestore(userId: string | null | undefined, callback: (txns: Transaction[]) => void): () => void {
   try {
-    let q;
-    if (userId) {
-      q = query(collection(db, 'transactions'), where('userId', '==', userId));
-    } else {
-      q = collection(db, 'transactions');
-    }
+    const q = userId
+      ? query(collection(db, 'transactions'), where('userId', '==', userId), limit(250))
+      : query(collection(db, 'transactions'), limit(500));
 
     const unsub = onSnapshot(q, (snap) => {
+      markFirestoreHealthy();
       const list: Transaction[] = [];
       snap.forEach((d) => {
         if (d.exists()) {
@@ -542,7 +597,7 @@ export function subscribeTransactionsFromFirestore(userId: string | null | undef
       });
       list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
       callback(list);
-    }, (err) => console.warn('Transactions snapshot error:', err));
+    }, (err) => handleFirestoreReadError('Transactions snapshot error', err));
 
     return unsub;
   } catch (err) {
@@ -556,15 +611,19 @@ export function subscribeTransactionsFromFirestore(userId: string | null | undef
  */
 export function subscribePendingTransactionsFromFirestore(callback: (txns: Transaction[]) => void): () => void {
   try {
-    const q = query(collection(db, 'transactions'), where('status', '==', 'Pending'));
+    const q = query(collection(db, 'transactions'), where('status', '==', 'Pending'), limit(150));
     const unsub = onSnapshot(q, (snap) => {
+      markFirestoreHealthy();
       const list: Transaction[] = [];
       snap.forEach((d) => {
-        if (d.exists()) list.push(d.data() as Transaction);
+        if (d.exists()) {
+          const data = d.data() as Transaction;
+          list.push({ ...data, id: data.id || d.id });
+        }
       });
-      list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
       callback(list);
-    }, (err) => console.warn('Pending Transactions snapshot error:', err));
+    }, (err) => handleFirestoreReadError('Pending Transactions snapshot error', err));
     return unsub;
   } catch (err) {
     console.warn('subscribePendingTransactionsFromFirestore error:', err);
@@ -601,20 +660,21 @@ export async function deleteNotificationFromFirestore(notifId: string): Promise<
 }
 
 /**
- * Subscribe to User Notifications from Firestore
+ * Subscribe to User Notifications from Firestore (bounded)
  */
 export function subscribeNotificationsFromFirestore(userId: string | null | undefined, callback: (notifs: UserNotification[]) => void): () => void {
   if (!userId) return () => {};
   try {
-    const q = query(collection(db, 'notifications'), where('userId', '==', userId));
+    const q = query(collection(db, 'notifications'), where('userId', '==', userId), limit(100));
     const unsub = onSnapshot(q, (snap) => {
+      markFirestoreHealthy();
       const list: UserNotification[] = [];
       snap.forEach((d) => {
         if (d.exists()) list.push(d.data() as UserNotification);
       });
       list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       callback(list);
-    }, (err) => console.warn('Notifications snapshot error:', err));
+    }, (err) => handleFirestoreReadError('Notifications snapshot error', err));
     return unsub;
   } catch (err) {
     console.warn('subscribeNotificationsFromFirestore error:', err);
@@ -623,11 +683,12 @@ export function subscribeNotificationsFromFirestore(userId: string | null | unde
 }
 
 /**
- * Subscribe to real-time All Users list from Firestore
+ * Subscribe to real-time All Users list from Firestore (bounded)
  */
 export function subscribeAllUsersFromFirestore(callback: (users: User[]) => void): () => void {
   try {
-    const unsub = onSnapshot(collection(db, 'users'), (snap) => {
+    const unsub = onSnapshot(query(collection(db, 'users'), limit(300)), (snap) => {
+      markFirestoreHealthy();
       const userMap = new Map<string, User>();
       snap.forEach((d) => {
         if (d.exists()) {
@@ -636,7 +697,7 @@ export function subscribeAllUsersFromFirestore(callback: (users: User[]) => void
         }
       });
       callback(Array.from(userMap.values()));
-    }, (err) => console.warn('All Users snapshot error:', err));
+    }, (err) => handleFirestoreReadError('All Users snapshot error', err));
 
     return unsub;
   } catch (err) {
@@ -664,48 +725,45 @@ export async function syncSupportTicketToFirestore(ticket: SupportTicket): Promi
 }
 
 /**
- * Get Support Tickets from Firestore
+ * Get Support Tickets from Firestore (bounded)
  */
 export async function getSupportTicketsFromFirestore(userId?: string, isAdmin?: boolean): Promise<SupportTicket[]> {
+  if (isFirestoreQuotaExceeded()) return [];
   try {
-    let q;
-    if (userId && !isAdmin) {
-      q = query(collection(db, 'support_tickets'), where('userId', '==', userId));
-    } else {
-      q = collection(db, 'support_tickets');
-    }
+    const q = (userId && !isAdmin)
+      ? query(collection(db, 'support_tickets'), where('userId', '==', userId), limit(100))
+      : query(collection(db, 'support_tickets'), limit(100));
     const snap = await getDocs(q);
+    markFirestoreHealthy();
     const list: SupportTicket[] = [];
     snap.forEach((d) => {
       if (d.exists()) list.push(d.data() as SupportTicket);
     });
     return list.sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
   } catch (err) {
-    console.warn('Firestore getSupportTickets error:', err);
+    handleFirestoreReadError('Firestore getSupportTickets error', err);
     return [];
   }
 }
 
 /**
- * Subscribe to real-time Support Tickets snapshot updates from Firestore
+ * Subscribe to real-time Support Tickets snapshot updates from Firestore (bounded)
  */
 export function subscribeSupportTicketsFromFirestore(userId: string | undefined, isAdmin: boolean, callback: (tickets: SupportTicket[]) => void): () => void {
   try {
-    let q;
-    if (userId && !isAdmin) {
-      q = query(collection(db, 'support_tickets'), where('userId', '==', userId));
-    } else {
-      q = collection(db, 'support_tickets');
-    }
+    const q = (userId && !isAdmin)
+      ? query(collection(db, 'support_tickets'), where('userId', '==', userId), limit(100))
+      : query(collection(db, 'support_tickets'), limit(100));
 
     const unsub = onSnapshot(q, (snap) => {
+      markFirestoreHealthy();
       const list: SupportTicket[] = [];
       snap.forEach((d) => {
         if (d.exists()) list.push(d.data() as SupportTicket);
       });
       list.sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
       callback(list);
-    }, (err) => console.warn('Support Tickets snapshot error:', err));
+    }, (err) => handleFirestoreReadError('Support Tickets snapshot error', err));
 
     return unsub;
   } catch (err) {
@@ -719,14 +777,15 @@ export function subscribeSupportTicketsFromFirestore(userId: string | undefined,
  */
 export function subscribeCryptoDepositsFromFirestore(callback: (deposits: CryptoActivationDeposit[]) => void): () => void {
   try {
-    const unsub = onSnapshot(collection(db, 'crypto_activation_deposits'), (snap) => {
+    const unsub = onSnapshot(query(collection(db, 'crypto_activation_deposits'), limit(150)), (snap) => {
+      markFirestoreHealthy();
       const list: CryptoActivationDeposit[] = [];
       snap.forEach((d) => {
         if (d.exists()) list.push(d.data() as CryptoActivationDeposit);
       });
       list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       callback(list);
-    }, (err) => console.warn('Crypto deposits snapshot error:', err));
+    }, (err) => handleFirestoreReadError('Crypto deposits snapshot error', err));
     return unsub;
   } catch (err) {
     console.warn('subscribeCryptoDepositsFromFirestore error:', err);
@@ -739,14 +798,15 @@ export function subscribeCryptoDepositsFromFirestore(callback: (deposits: Crypto
  */
 export function subscribeVerificationsFromFirestore(callback: (verifs: Tier3VerificationRequest[]) => void): () => void {
   try {
-    const unsub = onSnapshot(collection(db, 'tier3_verifications'), (snap) => {
+    const unsub = onSnapshot(query(collection(db, 'tier3_verifications'), limit(150)), (snap) => {
+      markFirestoreHealthy();
       const list: Tier3VerificationRequest[] = [];
       snap.forEach((d) => {
         if (d.exists()) list.push(d.data() as Tier3VerificationRequest);
       });
       list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       callback(list);
-    }, (err) => console.warn('Verifications snapshot error:', err));
+    }, (err) => handleFirestoreReadError('Verifications snapshot error', err));
     return unsub;
   } catch (err) {
     console.warn('subscribeVerificationsFromFirestore error:', err);
@@ -774,11 +834,13 @@ export async function syncAdminAlertToFirestore(alert: AdminAlert): Promise<void
 }
 
 /**
- * Fetch Admin Notification history from Firestore
+ * Fetch Admin Notification history from Firestore (bounded)
  */
 export async function getAdminAlertsFromFirestore(): Promise<AdminAlert[]> {
+  if (isFirestoreQuotaExceeded()) return [];
   try {
-    const snap = await getDocs(collection(db, 'admin_notifications'));
+    const snap = await getDocs(query(collection(db, 'admin_notifications'), limit(150)));
+    markFirestoreHealthy();
     const list: AdminAlert[] = [];
     snap.forEach((d) => {
       if (d.exists()) list.push(d.data() as AdminAlert);
@@ -787,24 +849,25 @@ export async function getAdminAlertsFromFirestore(): Promise<AdminAlert[]> {
       .sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime())
       .slice(0, 150);
   } catch (err) {
-    console.warn('Firestore getAdminAlerts error:', err);
+    handleFirestoreReadError('Firestore getAdminAlerts error', err);
     return [];
   }
 }
 
 /**
- * Subscribe to real-time Admin Notifications snapshot updates from Firestore
+ * Subscribe to real-time Admin Notifications snapshot updates from Firestore (bounded)
  */
 export function subscribeAdminNotificationsFromFirestore(callback: (alerts: AdminAlert[]) => void): () => void {
   try {
-    const unsub = onSnapshot(collection(db, 'admin_notifications'), (snap) => {
+    const unsub = onSnapshot(query(collection(db, 'admin_notifications'), limit(150)), (snap) => {
+      markFirestoreHealthy();
       const list: AdminAlert[] = [];
       snap.forEach((d) => {
         if (d.exists()) list.push(d.data() as AdminAlert);
       });
       list.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
       callback(list.slice(0, 150));
-    }, (err) => console.warn('Admin Notifications snapshot error:', err));
+    }, (err) => handleFirestoreReadError('Admin Notifications snapshot error', err));
     return unsub;
   } catch (err) {
     console.warn('subscribeAdminNotificationsFromFirestore error:', err);
@@ -840,7 +903,3 @@ export async function markAllAdminAlertsReadInFirestore(alertIds: string[]): Pro
     )
   );
 }
-
-
-
-

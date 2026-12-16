@@ -28,7 +28,9 @@ import {
   subscribeNotificationsFromFirestore,
   subscribeVerificationsFromFirestore,
   subscribeAdminNotificationsFromFirestore,
-  subscribeSupportTicketsFromFirestore
+  subscribeSupportTicketsFromFirestore,
+  subscribeFirestoreQuotaStatus,
+  FIRESTORE_UPGRADE_URL
 } from './lib/firebase';
 import {
   subscribeAdminAlerts,
@@ -70,8 +72,16 @@ function AppContent() {
   const [adminAlerts, setAdminAlerts] = useState<AdminAlert[]>([]);
   const [unreadSupportMessagesCount, setUnreadSupportMessagesCount] = useState(0);
   const [adminSoundMuted, setAdminSoundMuted] = useState(() => isAdminAlertMuted());
+  const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
+  const [dismissedQuotaBanner, setDismissedQuotaBanner] = useState(false);
   const seenAdminAlertIdsRef = useRef<Set<string>>(new Set());
   const alertsHydratedRef = useRef(false);
+
+  useEffect(() => {
+    return subscribeFirestoreQuotaStatus((exceeded) => {
+      setFirestoreQuotaExceeded(exceeded);
+    });
+  }, []);
 
   const mergeIncomingAdminAlerts = useCallback((incoming: AdminAlert[], notifyNew: boolean) => {
     if (!incoming || incoming.length === 0) return;
@@ -358,20 +368,23 @@ function AppContent() {
   };
 
   useEffect(() => {
+    if (!user?.id) return;
     fetchData();
-    const interval = setInterval(fetchData, 1000); // 1s fast-refresh fallback
-    
-    // Instant cross-tab / same-tab realtime event bus listener
-    const unsubRealtimeBus = subscribeRealtimeUpdates((event) => {
-      fetchData();
-      refreshUser();
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    // Instant cross-tab / same-tab realtime event bus listener (debounced to avoid burst reads)
+    const unsubRealtimeBus = subscribeRealtimeUpdates(() => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        fetchData();
+      }, 300);
     });
 
     return () => {
-      clearInterval(interval);
+      if (debounceTimer) clearTimeout(debounceTimer);
       unsubRealtimeBus();
     };
-  }, [user?.id, activeTab]);
+  }, [user?.id]);
 
   // Real-time Firestore snapshot listeners (instantly sync balance & transactions across sessions without logging out)
   useEffect(() => {
@@ -435,7 +448,7 @@ function AppContent() {
       unsubNotifs();
       unsubVerifs();
     };
-  }, [user?.id, user?.email, user?.role, user?.accountNumber, user?.verificationTier]);
+  }, [user?.id, user?.email, user?.role, user?.accountNumber]);
 
   const handleLogout = async () => {
     await api.logout();
@@ -626,17 +639,48 @@ function AppContent() {
               )}
 
               {(activeTab === 'admin' || activeTab === 'deposit') && user.role === 'admin' && (
-                <AdminPanel
-                  adminUser={user}
-                  onDepositSuccess={handleDepositSuccess}
-                  adminAlerts={adminAlerts}
-                  unreadMessagesCount={unreadSupportMessagesCount}
-                  soundMuted={adminSoundMuted}
-                  onToggleMute={handleToggleAdminMute}
-                  onOpenNotificationsCenter={() => setShowAdminNotifDrawer(true)}
-                  onSelectAdminAlert={handleSelectAdminAlert}
-                  onOpenReceipt={(txn) => setReceiptTxn(txn)}
-                />
+                <>
+                  {firestoreQuotaExceeded && !dismissedQuotaBanner && (
+                    <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-semibold">Firebase daily free read quota reached</p>
+                          <p className="mt-0.5 opacity-90">
+                            Cross-device Firestore sync is paused until the daily quota resets (midnight Pacific) or billing is upgraded. Pending transactions and server approvals continue to operate via the backend queue.{' '}
+                            <a
+                              href={FIRESTORE_UPGRADE_URL}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="underline font-semibold hover:opacity-80"
+                            >
+                              Open Firebase Console
+                            </a>
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDismissedQuotaBanner(true)}
+                        className="p-1 rounded hover:bg-amber-500/20 shrink-0"
+                        aria-label="Dismiss notice"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                  <AdminPanel
+                    adminUser={user}
+                    onDepositSuccess={handleDepositSuccess}
+                    adminAlerts={adminAlerts}
+                    unreadMessagesCount={unreadSupportMessagesCount}
+                    soundMuted={adminSoundMuted}
+                    onToggleMute={handleToggleAdminMute}
+                    onOpenNotificationsCenter={() => setShowAdminNotifDrawer(true)}
+                    onSelectAdminAlert={handleSelectAdminAlert}
+                    onOpenReceipt={(txn) => setReceiptTxn(txn)}
+                  />
+                </>
               )}
 
               {(activeTab === 'admin' || activeTab === 'deposit') && user.role !== 'admin' && (
